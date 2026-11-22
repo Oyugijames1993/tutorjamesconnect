@@ -43,6 +43,7 @@ urlpatterns = [
     path('api/accounts/',  include('accounts.urls')),
     path('api/chat/',      include('chat.urls')),
     path('api/dashboard/', include('dashboard.urls')),
+    path('webhooks/whatsapp/', include('whatsapp.urls')),
     path('sw.js',          serve_sw),
     path('.well-known/assetlinks.json', serve_assetlinks),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
