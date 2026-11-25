@@ -6,10 +6,15 @@ from .models import CustomUser, ProviderProfile, OTP
 
 @admin.register(CustomUser)
 class CustomUserAdmin(UserAdmin):
-    list_display  = ['display_name', 'client_id', 'username', 'email', 'phone_number', 'role', 'is_verified', 'is_staff']
-    list_filter   = ['role', 'is_verified']
+
+    list_display = [
+        'display_name', 'client_id', 'username', 'email',
+        'phone_number', 'role', 'is_verified', 'is_staff'
+    ]
+
+    list_filter = ['role', 'is_verified']
     search_fields = ['username', 'email', 'phone_number', 'client_id']
-    ordering      = ['-created_at']
+    ordering = ['-created_at']
     readonly_fields = ['client_id', 'created_at']
 
     fieldsets = UserAdmin.fieldsets + (
@@ -23,6 +28,37 @@ class CustomUserAdmin(UserAdmin):
             'fields': ('role', 'phone_number', 'is_verified'),
         }),
     )
+
+    def has_delete_permission(self, request, obj=None):
+        if obj and obj.role == 'super_admin':
+            return False
+        return super().has_delete_permission(request, obj)
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            original = CustomUser.objects.get(pk=obj.pk)
+
+            if original.role == 'super_admin':
+                obj.role = 'super_admin'
+                obj.is_active = True
+                obj.is_staff = True
+                obj.is_superuser = True
+
+        super().save_model(request, obj, form, change)
+
+    def delete_model(self, request, obj):
+        if obj.role == 'super_admin':
+            raise PermissionError(
+                "The super administrator account cannot be deleted."
+            )
+        super().delete_model(request, obj)
+
+    def delete_queryset(self, request, queryset):
+        if queryset.filter(role='super_admin').exists():
+            raise PermissionError(
+                "The super administrator account cannot be deleted."
+            )
+        super().delete_queryset(request, queryset)
 
 
 @admin.register(ProviderProfile)

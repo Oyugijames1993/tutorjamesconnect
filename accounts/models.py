@@ -8,12 +8,13 @@ from django.utils import timezone
 
 class CustomUser(AbstractUser):
     ROLE_CHOICES = [
-        ('admin',    'Admin'),
-        ('client',   'Client'),
+        ('super_admin', 'Super Administrator'),
+        ('admin', 'Administrator'),
+        ('client', 'Client'),
         ('provider', 'Provider'),
     ]
 
-    role         = models.CharField(max_length=10, choices=ROLE_CHOICES, default='client')
+    role         = models.CharField(max_length=20, choices=ROLE_CHOICES, default='client')
     phone_number = models.CharField(max_length=20, blank=True, null=True)
     email        = models.EmailField(unique=True)
     client_id    = models.CharField(max_length=20, unique=True, blank=True, null=True)

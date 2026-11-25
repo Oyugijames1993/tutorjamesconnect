@@ -176,6 +176,13 @@ SIMPLE_JWT = {
     'BLACKLIST_AFTER_ROTATION': True,
 }
 
+
+# WhatsApp Cloud API settings
+WHATSAPP_ACCESS_TOKEN = os.environ.get('WHATSAPP_ACCESS_TOKEN')
+WHATSAPP_PHONE_NUMBER_ID = os.environ.get('WHATSAPP_PHONE_NUMBER_ID')
+WHATSAPP_VERIFY_TOKEN = os.environ.get('WHATSAPP_VERIFY_TOKEN')
+WHATSAPP_API_VERSION = os.environ.get('WHATSAPP_API_VERSION', 'v23.0')
+
 # Email settings — Brevo (transactional email API)
 BREVO_API_KEY      = os.environ.get('BREVO_API_KEY')
 BREVO_SENDER_EMAIL = os.environ.get('BREVO_SENDER_EMAIL')
@@ -193,7 +200,7 @@ VAPID_ADMIN_EMAIL = "mailto:oyugiochieng1@gmail.com"
 # ── Production settings ───────────────────────────────────────────────────────
 DEBUG = os.environ.get('DEBUG', 'False') == 'True'
 
-ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', 'localhost').split(',')
+ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', 'localhost,127.0.0.1,testserver').split(',')
 
 # ── Database — PostgreSQL on Render, SQLite locally ───────────────────────────
 DATABASE_URL = os.environ.get('DATABASE_URL')

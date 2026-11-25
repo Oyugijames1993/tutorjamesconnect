@@ -5,6 +5,14 @@ import logging
 
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
+from django.db import transaction
+from django.utils import timezone
+
+from .models import (
+    WhatsAppClient,
+    WhatsAppConversation,
+    WhatsAppMessage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,23 +55,139 @@ def whatsapp_webhook(request):
 
                 value = change.get('value', {})
 
+                contacts = value.get('contacts', [])
                 messages = value.get('messages', [])
+
+                # Map WhatsApp phone numbers to display names
+                contact_names = {
+                    contact.get('wa_id'): (
+                        contact.get('profile', {}).get('name', '')
+                    )
+                    for contact in contacts
+                }
 
                 for message in messages:
 
                     sender = message.get('from')
                     message_type = message.get('type')
+                    whatsapp_message_id = message.get('id')
 
-                    logger.info(
-                        "Incoming WhatsApp message: type=%s",
-                        message_type
-                    )
+                    if not sender or not whatsapp_message_id:
+                        logger.warning(
+                            "Incoming WhatsApp message missing sender or ID."
+                        )
+                        continue
 
-                    # Message processing will be connected here.
-                    # We will next connect this to TutorJamesConnect.
+                    # STEP 4: Extract message content
+                    body = ''
 
-        # STEP 4: Acknowledge receipt to Meta
+                    if message_type == 'text':
+                        body = message.get('text', {}).get('body', '')
+
+                    elif message_type == 'button':
+                        body = message.get('button', {}).get('text', '')
+
+                    elif message_type == 'interactive':
+                        interactive = message.get('interactive', {})
+
+                        button_reply = interactive.get('button_reply', {})
+                        list_reply = interactive.get('list_reply', {})
+
+                        body = (
+                            button_reply.get('title')
+                            or list_reply.get('title')
+                            or ''
+                        )
+
+                    # STEP 5: Save client, conversation and message
+                    try:
+                        with transaction.atomic():
+
+                            client, created = (
+                                WhatsAppClient.objects.get_or_create(
+                                    phone_number=sender,
+                                    defaults={
+                                        'display_name': contact_names.get(
+                                            sender, ''
+                                        )
+                                    }
+                                )
+                            )
+
+                            # Update display name if Meta supplies one
+                            display_name = contact_names.get(sender)
+
+                            if display_name and (
+                                client.display_name != display_name
+                            ):
+                                client.display_name = display_name
+                                client.save(update_fields=['display_name'])
+
+                            # Prevent duplicate messages when Meta retries
+                            # the same webhook event.
+                            existing_message = (
+                                WhatsAppMessage.objects.filter(
+                                    whatsapp_message_id=whatsapp_message_id
+                                ).first()
+                            )
+
+                            if existing_message:
+                                continue
+
+                            # Find the client's latest open conversation
+                            conversation = (
+                                WhatsAppConversation.objects
+                                .filter(
+                                    client=client
+                                )
+                                .exclude(status='closed')
+                                .order_by('-created_at')
+                                .first()
+                            )
+
+                            # Create a new conversation if necessary
+                            if not conversation:
+                                conversation = (
+                                    WhatsAppConversation.objects.create(
+                                        client=client,
+                                        status='new'
+                                    )
+                                )
+
+                            # Save incoming message
+                            WhatsAppMessage.objects.create(
+                                conversation=conversation,
+                                sender_type='client',
+                                body=body,
+                                message_type=message_type or 'unknown',
+                                direction='inbound',
+                                whatsapp_message_id=whatsapp_message_id,
+                                status='received',
+                                metadata=message
+                            )
+
+                            conversation.last_activity_at = timezone.now()
+                            conversation.save(
+                                update_fields=['last_activity_at']
+                            )
+
+                            logger.info(
+                                "WhatsApp message saved: client=%s, "
+                                "conversation=%s, type=%s",
+                                client.client_number,
+                                conversation.id,
+                                message_type
+                            )
+
+                    except Exception:
+                        logger.exception(
+                            "Failed to process incoming WhatsApp message."
+                        )
+                        raise
+
+        # STEP 6: Acknowledge receipt to Meta
         return JsonResponse({'status': 'received'}, status=200)
 
     return HttpResponse('Method not allowed', status=405)
+
 
