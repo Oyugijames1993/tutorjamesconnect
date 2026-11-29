@@ -17,6 +17,55 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
+def process_whatsapp_status(status_data):
+    """
+    Process WhatsApp delivery-status updates from Meta.
+    """
+
+    whatsapp_message_id = status_data.get('id')
+    new_status = status_data.get('status')
+
+    if not whatsapp_message_id or not new_status:
+        logger.warning("WhatsApp status update missing ID or status.")
+        return
+
+    allowed_statuses = {'sent', 'delivered', 'read', 'failed'}
+
+    if new_status not in allowed_statuses:
+        logger.warning("Unknown WhatsApp message status: %s", new_status)
+        return
+
+    try:
+        message = WhatsAppMessage.objects.get(
+            whatsapp_message_id=whatsapp_message_id,
+            direction='outbound'
+        )
+
+        message.status = new_status
+        message.metadata = {
+            **(message.metadata or {}),
+            'latest_status_update': status_data
+        }
+
+        message.save(update_fields=['status', 'metadata'])
+
+        logger.info(
+            "WhatsApp message status updated: message=%s, status=%s",
+            whatsapp_message_id,
+            new_status
+        )
+
+    except WhatsAppMessage.DoesNotExist:
+        logger.warning(
+            "WhatsApp status received for unknown message: %s",
+            whatsapp_message_id
+        )
+
+    except Exception:
+        logger.exception("Failed to process WhatsApp status update.")
+        raise
+
+
 @csrf_exempt
 def whatsapp_webhook(request):
 
@@ -54,6 +103,12 @@ def whatsapp_webhook(request):
             for change in entry.get('changes', []):
 
                 value = change.get('value', {})
+
+                # Process outgoing WhatsApp message status updates
+                statuses = value.get('statuses', [])
+
+                for status_data in statuses:
+                    process_whatsapp_status(status_data)
 
                 contacts = value.get('contacts', [])
                 messages = value.get('messages', [])
