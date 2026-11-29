@@ -12,7 +12,10 @@ from .models import (
     WhatsAppClient,
     WhatsAppConversation,
     WhatsAppMessage,
+    WhatsAppRoomMember,
 )
+
+from chat.models import ChatRoom, next_client_room_name
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +180,43 @@ def whatsapp_webhook(request):
                             ):
                                 client.display_name = display_name
                                 client.save(update_fields=['display_name'])
+
+                            # Lock the client to prevent duplicate room creation
+                            # if multiple WhatsApp webhooks arrive together.
+                            client = WhatsAppClient.objects.select_for_update().get(
+                                pk=client.pk
+                            )
+
+                            # Find the client's permanent ChatRoom.
+                            room_membership = (
+                                WhatsAppRoomMember.objects
+                                .select_related('room')
+                                .filter(client=client)
+                                .first()
+                            )
+
+                            # Create the room only for a first-time client.
+                            if not room_membership:
+                                room = ChatRoom.objects.create(
+                                    name=next_client_room_name(),
+                                    client=None
+                                )
+
+                                room_membership = (
+                                    WhatsAppRoomMember.objects.create(
+                                        room=room,
+                                        client=client
+                                    )
+                                )
+
+                                logger.info(
+                                    "Permanent WhatsApp ChatRoom created: "
+                                    "client=%s, room=%s",
+                                    client.client_number,
+                                    room.name
+                                )
+                            else:
+                                room = room_membership.room
 
                             # Prevent duplicate messages when Meta retries
                             # the same webhook event.

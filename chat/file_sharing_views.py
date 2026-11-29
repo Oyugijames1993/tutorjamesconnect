@@ -193,15 +193,27 @@ class ApproveFileView(APIView):
         except Exception:
             file_url = ''
 
+        if shared.sender_id:
+            sender_name = shared.sender.display_name
+            sender_client_facing = shared.sender.client_facing_name
+            sender_role = shared.sender.role
+        else:
+            sender_name = (
+                shared.whatsapp_sender.display_name
+                or shared.whatsapp_sender.client_number
+            )
+            sender_client_facing = sender_name
+            sender_role = 'client'
+
         _push_to_group(f'chat_{shared.room_id}', {
             'type':      'file_approved',
             'id':        shared.id,
             'file_name': shared.file_name,
             'file_size': _format_size(shared.file_size),
             'file_url':  file_url,
-            'sender':    shared.sender.display_name,
-            'sender_client_facing': shared.sender.client_facing_name,
-            'role':      shared.sender.role,
+            'sender':    sender_name,
+            'sender_client_facing': sender_client_facing,
+            'role':      sender_role,
             'time':      shared.approved_at.isoformat(),
         })
         send_push_to_users(
@@ -226,25 +238,36 @@ class RejectFileView(APIView):
         shared.status = 'rejected'
         shared.save()
 
+        sender_name = (
+            shared.sender.display_name
+            if shared.sender_id
+            else (
+                shared.whatsapp_sender.display_name
+                or shared.whatsapp_sender.client_number
+            )
+        )
+
         _push_to_group(f'chat_{shared.room_id}', {
             'type':    'system_message',
-            'message': f'A file from {shared.sender.display_name} was not approved.',
+            'message': f'A file from {sender_name} was not approved.',
         })
 
-        # Lets the uploader's (and admin's) pending bubble actually resolve
-        # instead of sitting in "Awaiting approval" forever.
+        # Resolve the pending bubble for an app uploader.
+        # WhatsApp clients have no app socket, so only admins receive this event.
         _push_to_group(f'chat_{shared.room_id}', {
             'type':      'file_rejected',
             'id':        shared.id,
             'sender_id': shared.sender_id,
         })
-        send_push_to_user(
-            shared.sender,
-            title=f'File rejected — {shared.room.name}',
-            body=f'{shared.file_name} was not approved',
-            sound_type='message',
-            url=f'/chat/{shared.room_id}',
-        )
+
+        if shared.sender_id:
+            send_push_to_user(
+                shared.sender,
+                title=f'File rejected — {shared.room.name}',
+                body=f'{shared.file_name} was not approved',
+                sound_type='message',
+                url=f'/chat/{shared.room_id}',
+            )
 
         return Response({'detail': 'File rejected.'})
 

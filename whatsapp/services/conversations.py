@@ -48,6 +48,20 @@ def claim_conversation(conversation_id, admin_user):
         update_fields=["admin", "status"]
     )
 
+    # Synchronize the responsible administrator with the permanent room.
+    from whatsapp.models import WhatsAppRoomMember
+
+    membership = (
+        WhatsAppRoomMember.objects
+        .select_related("room")
+        .filter(client=conversation.client)
+        .first()
+    )
+
+    if membership:
+        membership.room.admin = admin_user
+        membership.room.save(update_fields=["admin"])
+
     return conversation
 
 
@@ -87,5 +101,19 @@ def release_conversation(conversation_id, admin_user):
         conversation.save(
             update_fields=["admin", "status"]
         )
+
+        # Release the administrator assignment on the permanent room too.
+        from whatsapp.models import WhatsAppRoomMember
+
+        membership = (
+            WhatsAppRoomMember.objects
+            .select_related("room")
+            .filter(client=conversation.client)
+            .first()
+        )
+
+        if membership:
+            membership.room.admin = None
+            membership.room.save(update_fields=["admin"])
 
         return conversation

@@ -644,18 +644,19 @@ class ChatConsumer(AsyncWebsocketConsumer):
             # Admin sees every file in the room, pending included.
             files = list(
                 room.files.filter(status__in=['approved', 'direct', 'pending'])
-                .select_related('sender')
+                .select_related('sender', 'whatsapp_sender')
                 .order_by('uploaded_at')[:20]
             )
         else:
-            # Everyone else sees approved/direct files, plus their OWN pending
-            # uploads (so a refresh doesn't make their own pending file vanish).
+            # Providers and legacy app clients see approved/direct files
+            # and their own pending app uploads. WhatsApp pending files
+            # remain visible to admins only.
             files = list(
                 room.files.filter(
                     Q(status__in=['approved', 'direct']) |
                     Q(sender=self.user, status='pending')
                 )
-                .select_related('sender')
+                .select_related('sender', 'whatsapp_sender')
                 .order_by('uploaded_at')[:20]
             )
 
@@ -666,11 +667,19 @@ class ChatConsumer(AsyncWebsocketConsumer):
             except Exception:
                 url = ''
 
+            is_app_sender = f.sender_id is not None
+            sender_name = (
+                _sender_name(f.sender)
+                if is_app_sender
+                else (f.whatsapp_sender.display_name or f.whatsapp_sender.client_number)
+            )
+            sender_role = f.sender.role if is_app_sender else 'client'
+
             if f.status in ('approved', 'direct'):
                 file_url = url
-            elif role == 'admin' or f.sender_id == self.user.id:
-                # Admin can preview any pending file; the uploader can
-                # re-check their own pending file. No one else gets the URL.
+            elif role == 'admin' or (
+                is_app_sender and f.sender_id == self.user.id
+            ):
                 file_url = url
             else:
                 file_url = None
@@ -682,8 +691,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 'file_name': f.file_name,
                 'file_size': _fmt_size(f.file_size),
                 'file_url':  file_url,
-                'sender':    _sender_name(f.sender),
-                'role':      f.sender.role,
+                'sender':    sender_name,
+                'role':      sender_role,
                 'status':    f.status,
                 'time':      f.uploaded_at.isoformat(),
                 '_ts':       f.uploaded_at,

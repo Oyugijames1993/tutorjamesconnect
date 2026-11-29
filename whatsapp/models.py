@@ -65,6 +65,10 @@ class WhatsAppRoomMember(models.Model):
             models.UniqueConstraint(
                 fields=['room', 'client'],
                 name='unique_whatsapp_client_per_room'
+            ),
+            models.UniqueConstraint(
+                fields=['client'],
+                name='unique_whatsapp_client_room'
             )
         ]
 

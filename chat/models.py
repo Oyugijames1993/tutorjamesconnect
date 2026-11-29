@@ -9,7 +9,7 @@ class ChatRoom(models.Model):
     ]
 
     name                         = models.CharField(max_length=100)
-    client                       = models.ForeignKey(CustomUser, related_name='client_rooms', on_delete=models.CASCADE)
+    client                       = models.ForeignKey(CustomUser, related_name='client_rooms', on_delete=models.CASCADE, null=True, blank=True)
     extra_clients                = models.ManyToManyField(CustomUser, related_name='extra_client_rooms', blank=True)
     providers                    = models.ManyToManyField(CustomUser, related_name='provider_rooms', blank=True)
     admin                        = models.ForeignKey(CustomUser, related_name='admin_rooms', on_delete=models.SET_NULL, null=True, blank=True)
@@ -105,25 +105,54 @@ def next_client_room_name():
 
 class SharedFile(models.Model):
     STATUS_CHOICES = [
-        ('pending',   'Pending'),
-        ('approved',  'Approved'),
-        ('rejected',  'Rejected'),
-        ('direct',    'Direct'),
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+        ('direct', 'Direct'),
     ]
 
-    room        = models.ForeignKey(ChatRoom, on_delete=models.CASCADE, related_name='files')
-    sender      = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name='sent_files')
-    receiver    = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name='received_files', null=True, blank=True)
-    file        = models.FileField(upload_to='chat_files/')
-    file_name   = models.CharField(max_length=255)
-    file_size   = models.PositiveIntegerField(default=0)
-    status      = models.CharField(max_length=10, choices=STATUS_CHOICES, default='pending')
+    room = models.ForeignKey(
+        ChatRoom, on_delete=models.CASCADE, related_name='files'
+    )
+    sender = models.ForeignKey(
+        CustomUser, on_delete=models.CASCADE,
+        related_name='sent_files', null=True, blank=True
+    )
+    whatsapp_sender = models.ForeignKey(
+        'whatsapp.WhatsAppClient', on_delete=models.CASCADE,
+        related_name='shared_files', null=True, blank=True
+    )
+    receiver = models.ForeignKey(
+        CustomUser, on_delete=models.CASCADE,
+        related_name='received_files', null=True, blank=True
+    )
+    file = models.FileField(upload_to='chat_files/')
+    file_name = models.CharField(max_length=255)
+    file_size = models.PositiveIntegerField(default=0)
+    status = models.CharField(
+        max_length=10, choices=STATUS_CHOICES, default='pending'
+    )
     uploaded_at = models.DateTimeField(auto_now_add=True)
     approved_at = models.DateTimeField(null=True, blank=True)
 
-    def __str__(self):
-        return f"{self.sender.username} → {self.file_name} [{self.status}]"
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(sender__isnull=False, whatsapp_sender__isnull=True)
+                    | models.Q(sender__isnull=True, whatsapp_sender__isnull=False)
+                ),
+                name='sharedfile_exactly_one_sender'
+            )
+        ]
 
+    def __str__(self):
+        sender_name = (
+            self.sender.username if self.sender_id
+            else self.whatsapp_sender.client_number
+            if self.whatsapp_sender_id else 'Unknown sender'
+        )
+        return f"{sender_name} → {self.file_name} [{self.status}]"
 
 
 class ProviderMembership(models.Model):

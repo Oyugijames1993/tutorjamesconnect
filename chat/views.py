@@ -299,6 +299,20 @@ class InviteProviderView(APIView):
             )
 
         room.providers.add(provider)
+
+        # Keep WhatsApp conversation assignments synchronized.
+        for membership in room.whatsapp_members.select_related('client'):
+            from whatsapp.models import WhatsAppConversation
+
+            conversation = WhatsAppConversation.objects.filter(
+                client=membership.client
+            ).first()
+
+            if conversation:
+                conversation.providers.add(provider)
+                conversation.status = 'assigned'
+                conversation.save(update_fields=['status'])
+
         room.status             = 'active'
         room.provider_joined_at = timezone.now()
         room.save()
@@ -350,6 +364,26 @@ class RemoveProviderView(APIView):
             )
 
         room.providers.remove(provider)
+
+        # Keep WhatsApp conversation assignments synchronized.
+        for membership in room.whatsapp_members.select_related('client'):
+            from whatsapp.models import WhatsAppConversation
+
+            conversation = WhatsAppConversation.objects.filter(
+                client=membership.client
+            ).first()
+
+            if conversation:
+                conversation.providers.remove(provider)
+
+                if conversation.providers.exists():
+                    conversation.status = 'assigned'
+                else:
+                    conversation.status = (
+                        'admin_handling' if conversation.admin_id else 'new'
+                    )
+
+                conversation.save(update_fields=['status'])
 
         if room.providers.count() == 0:
             room.status = 'negotiating'
