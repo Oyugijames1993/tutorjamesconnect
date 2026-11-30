@@ -19,7 +19,9 @@ function App() {
   // Smart root redirect — logged in users go straight to their dashboard
   const rootRedirect = () => {
     if (!user) return <Navigate to="/login" replace />
-    if (user.role === 'admin') return <Navigate to="/admin" replace />
+    if (['admin', 'super_admin'].includes(user.role)) {
+      return <Navigate to="/admin" replace />
+    }
     if (user.role === 'provider') return <Navigate to="/dashboard" replace />
     return <Navigate to="/chat" replace />
   }
@@ -50,7 +52,11 @@ function App() {
       />
       <Route
         path="/admin"
-        element={user?.role === 'admin' ? <AdminDashboard /> : <Navigate to="/login" replace />}
+        element={
+          ['admin', 'super_admin'].includes(user?.role)
+            ? <AdminDashboard />
+            : <Navigate to="/login" replace />
+        }
       />
     </Routes>
   )
