@@ -25,7 +25,7 @@ export default function AdminDashboard() {
   const [referrals, setReferrals] = useState([])
 
   useEffect(() => {
-    if (user?.role !== 'admin') {
+    if (!['admin', 'super_admin'].includes(user?.role)) {
       navigate('/login')
       return
     }
@@ -37,7 +37,7 @@ export default function AdminDashboard() {
   const loadAll = async () => {
     setLoading(true)
     try {
-      const [ov, users, rm, pend, pf, ar] = await Promise.all([
+      const [ov, users, rm, pend, pf, ar, refs] = await Promise.all([
         api.get('/dashboard/overview/'),
         api.get('/accounts/users/'),
         api.get('/chat/rooms/'),
@@ -53,6 +53,7 @@ export default function AdminDashboard() {
       setPending(pend.data)
       setPendingFiles(pf.data)
       setAccessRequests(ar.data)
+      setReferrals(refs.data)
     } catch (err) {
       setError('Failed to load dashboard data.')
     } finally {
