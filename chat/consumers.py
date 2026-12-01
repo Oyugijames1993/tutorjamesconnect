@@ -84,7 +84,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         role = self.user.role
         reply_to_id = data.get('reply_to')
 
-        if role == 'admin':
+        if role in ('admin', 'super_admin'):
             target = data.get('target', 'everyone')
             if target not in ('everyone', 'client', 'provider'):
                 target = 'everyone'
@@ -268,7 +268,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         - 'provider'  → only providers
         - 'admin'     → only admin (and original sender)
         """
-        if role == 'admin':
+        if role in ('admin', 'super_admin'):
             return True
         if is_sender:
             return True         # sender always sees their own message
@@ -314,7 +314,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             return
 
         # Only admin sees flagged bubbles in the room
-        if role != 'admin':
+        if role not in ('admin', 'super_admin'):
             return
 
         await self.send(text_data=json.dumps({
@@ -383,7 +383,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         currently viewing this room should see it. Everyone else ignores it.
         """
         role     = self.user.role
-        is_admin = role == 'admin'
+        is_admin = role in ('admin', 'super_admin')
         is_owner = event.get('sender_id') == self.user.id
 
         if not (is_admin or is_owner):
@@ -429,7 +429,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         instead of hanging in 'Awaiting approval' forever.
         """
         role     = self.user.role
-        is_admin = role == 'admin'
+        is_admin = role in ('admin', 'super_admin')
         is_owner = event.get('sender_id') == self.user.id
 
         if not (is_admin or is_owner):
@@ -448,7 +448,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         """
         target    = event.get('target', 'everyone')
         role      = self.user.role
-        is_admin  = role == 'admin'
+        is_admin  = role in ('admin', 'super_admin')
         is_owner  = event.get('sender_id') == self.user.id
         if not (is_admin or is_owner or self._can_see(target, role, is_owner)):
             return
@@ -472,7 +472,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         "Rejected" rather than it just disappearing).
         """
         role     = self.user.role
-        is_admin = role == 'admin'
+        is_admin = role in ('admin', 'super_admin')
         is_owner = event.get('sender_id') == self.user.id
         if not (is_admin or is_owner):
             return
@@ -524,7 +524,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
     @database_sync_to_async
     def check_membership(self, room):
         user = self.user
-        if user.role == 'admin':
+        if user.role in ('admin', 'super_admin'):
             return True
         if user.id == room.client_id:
             return True
@@ -557,7 +557,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         room = ChatRoom.objects.get(pk=self.room_id)
         role = self.user.role
 
-        if role == 'admin':
+        if role in ('admin', 'super_admin'):
             msgs = list(
                 room.messages.filter(status__in=['sent', 'approved', 'pending', 'rejected'])
                 .select_related('sender', 'reply_to__sender')
@@ -640,7 +640,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             for m in msgs
         ]
 
-        if role == 'admin':
+        if role in ('admin', 'super_admin'):
             # Admin sees every file in the room, pending included.
             files = list(
                 room.files.filter(status__in=['approved', 'direct', 'pending'])
@@ -677,7 +677,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
             if f.status in ('approved', 'direct'):
                 file_url = url
-            elif role == 'admin' or (
+            elif role in ('admin', 'super_admin') or (
                 is_app_sender and f.sender_id == self.user.id
             ):
                 file_url = url
@@ -742,7 +742,7 @@ class AdminConsumer(AsyncWebsocketConsumer):
 
     async def connect(self):
         self.user = self.scope['user']
-        if not self.user.is_authenticated or self.user.role != 'admin':
+        if not self.user.is_authenticated or self.user.role not in ('admin', 'super_admin'):
             await self.close()
             return
         await self.channel_layer.group_add('admin_pending', self.channel_name)
