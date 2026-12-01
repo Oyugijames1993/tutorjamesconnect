@@ -164,7 +164,7 @@ class PendingFilesView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if request.user.role != 'admin':
+        if request.user.role not in ['admin', 'super_admin']:
             return Response({'error': 'Admin only.'}, status=403)
         files = SharedFile.objects.filter(
             status='pending'
