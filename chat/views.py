@@ -24,7 +24,7 @@ class ChatRoomListView(generics.ListAPIView):
 
     def get_queryset(self):
         user = self.request.user
-        if user.role == 'admin':
+        if user.role in ['admin', 'super_admin']:
             return ChatRoom.objects.all()
         if user.role == 'client':
             return ChatRoom.objects.filter(
@@ -40,7 +40,7 @@ class ChatRoomCreateView(generics.CreateAPIView):
     permission_classes = [IsAuthenticated]
 
     def create(self, request, *args, **kwargs):
-        if request.user.role != 'admin':
+        if request.user.role not in ['admin', 'super_admin']:
             return Response(
                 {'error': 'Only admins can create rooms.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -155,7 +155,7 @@ class PendingMessagesView(generics.ListAPIView):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        if self.request.user.role != 'admin':
+        if self.request.user.role not in ['admin', 'super_admin']:
             return Message.objects.none()
         return Message.objects.filter(status='pending').order_by('-timestamp')
 
