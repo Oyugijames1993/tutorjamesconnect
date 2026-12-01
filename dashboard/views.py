@@ -10,7 +10,7 @@ class DashboardOverviewView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if request.user.role != 'admin':
+        if request.user.role not in ['admin', 'super_admin']:
             return Response(
                 {'error': 'Only admins can access the dashboard.'},
                 status=403,

@@ -246,7 +246,7 @@ class PendingAccessRequestsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if request.user.role != 'admin':
+        if request.user.role not in ['admin', 'super_admin']:
             return Response({'error': 'Admin only.'}, status=403)
 
         tokens = RoomAccessToken.objects.filter(
@@ -584,7 +584,7 @@ class ReferralListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if request.user.role != 'admin':
+        if request.user.role not in ['admin', 'super_admin']:
             return Response({'error': 'Admin only.'}, status=403)
 
 
@@ -616,7 +616,7 @@ class MarkDiscountGivenView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, referral_id):
-        if request.user.role != 'admin':
+        if request.user.role not in ['admin', 'super_admin']:
             return Response({'error': 'Admin only.'}, status=403)
 
         from .models import Referral

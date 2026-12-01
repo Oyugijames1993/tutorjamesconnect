@@ -180,7 +180,7 @@ class ApproveFileView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, file_id):
-        if request.user.role != 'admin':
+        if request.user.role not in ['admin', 'super_admin']:
             return Response({'error': 'Admin only.'}, status=403)
 
         shared = get_object_or_404(SharedFile, pk=file_id, status='pending')
@@ -231,7 +231,7 @@ class RejectFileView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, file_id):
-        if request.user.role != 'admin':
+        if request.user.role not in ['admin', 'super_admin']:
             return Response({'error': 'Admin only.'}, status=403)
 
         shared = get_object_or_404(SharedFile, pk=file_id, status='pending')
