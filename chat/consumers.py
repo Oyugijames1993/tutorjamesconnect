@@ -301,6 +301,35 @@ class ChatConsumer(AsyncWebsocketConsumer):
             'time':       event['time'],
         }))
 
+    async def whatsapp_message(self, event):
+        """
+        Forward inbound WhatsApp messages only to administrators
+        and providers assigned to the conversation and room.
+        """
+        role = self.user.role
+
+        if role not in ('admin', 'super_admin'):
+            if role != 'provider':
+                return
+            if self.user.id not in event.get('allowed_provider_ids', []):
+                return
+
+        await self.send(text_data=json.dumps({
+            'type': 'message',
+            'id': event['id'],
+            'body': event['body'],
+            'sender': event['sender'],
+            'role': 'client',
+            'status': event['status'],
+            'target': 'everyone',
+            'redirected': False,
+            'reply_to': None,
+            'time': event['time'],
+            'channel': 'whatsapp',
+            'direction': 'inbound',
+            'message_type': event['message_type'],
+        }))
+
     async def flagged_message(self, event):
         """
         Pending message in room — only admin sees this group event.
@@ -640,6 +669,71 @@ class ChatConsumer(AsyncWebsocketConsumer):
             for m in msgs
         ]
 
+        # WhatsApp conversation history for this room.
+        whatsapp_events = []
+
+        if role in ('admin', 'super_admin', 'provider'):
+            from whatsapp.models import WhatsAppMessage
+            from chat.models import ProviderMembership
+
+            wa_qs = WhatsAppMessage.objects.filter(
+                conversation__client__room_memberships__room=room
+            ).select_related(
+                'conversation__client', 'sender_user'
+            ).distinct().order_by('timestamp')
+
+            if role == 'provider':
+                wa_qs = wa_qs.filter(conversation__providers=self.user)
+
+                provider_windows = list(
+                    ProviderMembership.objects
+                    .filter(room=room, provider=self.user)
+                    .values_list('joined_at', 'left_at')
+                )
+
+                wa_messages = [
+                    m for m in wa_qs
+                    if any(
+                        joined <= m.timestamp and
+                        (left is None or m.timestamp <= left)
+                        for joined, left in provider_windows
+                    )
+                ][:200]
+            else:
+                wa_messages = list(wa_qs[:200])
+
+            for m in wa_messages:
+                if m.sender_type == 'client':
+                    sender_name = (
+                        m.conversation.client.display_name
+                        or m.conversation.client.client_number
+                    )
+                elif m.sender_user_id:
+                    sender_name = m.sender_user.display_name
+                else:
+                    sender_name = {
+                        'admin': 'Admin',
+                        'provider': 'Service Provider',
+                        'ai': 'AI Assistant',
+                    }.get(m.sender_type, 'Unknown')
+
+                whatsapp_events.append({
+                    'type': 'message',
+                    'id': f'wa_{m.id}',
+                    'body': m.body,
+                    'sender': sender_name,
+                    'role': m.sender_type,
+                    'status': m.status,
+                    'target': 'everyone',
+                    'redirected': False,
+                    'reply_to': None,
+                    'time': m.timestamp.isoformat(),
+                    '_ts': m.timestamp,
+                    'channel': 'whatsapp',
+                    'direction': m.direction,
+                    'message_type': m.message_type,
+                })
+
         if role in ('admin', 'super_admin'):
             # Admin sees every file in the room, pending included.
             files = list(
@@ -698,7 +792,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 '_ts':       f.uploaded_at,
             })
 
-        combined = sorted(text_events + file_events, key=lambda e: e['_ts'])
+        combined = sorted(text_events + whatsapp_events + file_events, key=lambda e: e['_ts'])
         for e in combined:
             e.pop('_ts', None)
         return combined

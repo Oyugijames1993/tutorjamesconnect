@@ -4,9 +4,7 @@ import axios from 'axios'
 // ── Auto-detect base URL ───────────────────────────────────────────────────
 // Production (HTTPS) → same domain e.g. https://tutorjamesconnect.onrender.com/api
 // Development (HTTP) → http://localhost:8000/api
-const BASE_URL = window.location.protocol === 'https:'
-  ? `${window.location.origin}/api`
-  : 'http://localhost:8000/api'
+const BASE_URL = `${window.location.origin}/api`
 
 const api = axios.create({
   baseURL: BASE_URL,

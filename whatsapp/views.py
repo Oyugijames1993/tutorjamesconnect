@@ -250,7 +250,7 @@ def whatsapp_webhook(request):
                                 )
 
                             # Save incoming message
-                            WhatsAppMessage.objects.create(
+                            wa_message = WhatsAppMessage.objects.create(
                                 conversation=conversation,
                                 sender_type='client',
                                 body=body,
@@ -264,6 +264,76 @@ def whatsapp_webhook(request):
                             conversation.last_activity_at = timezone.now()
                             conversation.save(
                                 update_fields=['last_activity_at']
+                            )
+
+                            # Prepare live WhatsApp broadcast.
+                            # Providers must be assigned to both the
+                            # conversation and the current room.
+                            from django.db.models import Q
+                            from chat.models import ProviderMembership
+
+                            assigned_provider_ids = set(
+                                conversation.providers.values_list(
+                                    'id', flat=True
+                                )
+                            )
+                            room_provider_ids = set(
+                                room.providers.values_list(
+                                    'id', flat=True
+                                )
+                            )
+
+                            eligible_provider_ids = (
+                                assigned_provider_ids & room_provider_ids
+                            )
+
+                            allowed_provider_ids = list(
+                                ProviderMembership.objects.filter(
+                                    room=room,
+                                    provider_id__in=eligible_provider_ids,
+                                    joined_at__lte=wa_message.timestamp,
+                                )
+                                .filter(
+                                    Q(left_at__isnull=True) |
+                                    Q(left_at__gte=wa_message.timestamp)
+                                )
+                                .values_list('provider_id', flat=True)
+                                .distinct()
+                            )
+
+                            def broadcast_whatsapp_message():
+                                try:
+                                    from asgiref.sync import async_to_sync
+                                    from channels.layers import get_channel_layer
+
+                                    channel_layer = get_channel_layer()
+
+                                    if channel_layer:
+                                        async_to_sync(channel_layer.group_send)(
+                                            f'chat_{room.id}',
+                                            {
+                                                'type': 'whatsapp_message',
+                                                'id': f'wa_{wa_message.id}',
+                                                'body': wa_message.body,
+                                                'sender': (
+                                                    client.display_name
+                                                    or client.client_number
+                                                ),
+                                                'status': wa_message.status,
+                                                'message_type': wa_message.message_type,
+                                                'time': wa_message.timestamp.isoformat(),
+                                                'allowed_provider_ids': allowed_provider_ids,
+                                            }
+                                        )
+                                except Exception:
+                                    logger.exception(
+                                        "Failed to broadcast WhatsApp message: %s",
+                                        wa_message.id
+                                    )
+
+                            # Broadcast only after the database commits.
+                            transaction.on_commit(
+                                broadcast_whatsapp_message
                             )
 
                             logger.info(

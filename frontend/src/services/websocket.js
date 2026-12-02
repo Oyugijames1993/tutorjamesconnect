@@ -15,11 +15,9 @@ class ChatWebSocket {
     // ── Auto-detect WebSocket URL ──────────────────────────────────────────
     // In production (HTTPS) → wss://yourdomain.com/ws/...
     // In development (HTTP) → ws://localhost:8000/ws/...
-    const isProduction = window.location.protocol === 'https:'
-    const host = isProduction
-      ? window.location.host
-      : 'localhost:8000'
-    const protocol = isProduction ? 'wss' : 'ws'
+    const isSecure = window.location.protocol === 'https:'
+    const host = window.location.host
+    const protocol = isSecure ? 'wss' : 'ws'
     const url = `${protocol}://${host}/ws/chat/${this.roomId}/?token=${this.token}`
 
     this.ws = new WebSocket(url)
