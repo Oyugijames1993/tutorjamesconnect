@@ -281,6 +281,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
     # ── Event handlers ────────────────────────────────────────────────────────
 
     async def chat_message(self, event):
+        if not await self.provider_can_receive_live(event.get('time')):
+            return
+
         target    = event.get('target', 'everyone')
         role      = self.user.role
         is_sender = event.get('sender_channel') == self.channel_name
@@ -311,7 +314,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         if role not in ('admin', 'super_admin'):
             if role != 'provider':
                 return
-            if self.user.id not in event.get('allowed_provider_ids', []):
+            if not await self.provider_can_receive_live(event.get('time')):
                 return
 
         await self.send(text_data=json.dumps({
@@ -380,6 +383,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
         }))
 
     async def approved_message(self, event):
+        if not await self.provider_can_receive_live(event.get('time')):
+            return
+
         target    = event.get('target', 'everyone')
         role      = self.user.role
         is_sender = event.get('sender_channel') == self.channel_name
@@ -475,6 +481,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
         it now, same shape as a normal chat_message, so it appears in the
         thread for anyone who can see its target.
         """
+        if not await self.provider_can_receive_live(event.get('time')):
+            return
+
         target    = event.get('target', 'everyone')
         role      = self.user.role
         is_admin  = role in ('admin', 'super_admin')
@@ -551,14 +560,38 @@ class ChatConsumer(AsyncWebsocketConsumer):
     # ── Database helpers ──────────────────────────────────────────────────────
 
     @database_sync_to_async
+    def provider_can_receive_live(self, timestamp):
+        if self.user.role != 'provider':
+            return True
+
+        from django.utils.dateparse import parse_datetime
+        from .models import ProviderMembership
+
+        message_time = parse_datetime(timestamp)
+        if message_time is None:
+            return False
+
+        return ProviderMembership.objects.filter(
+            room_id=self.room_id,
+            provider=self.user,
+            left_at__isnull=True,
+            joined_at__lte=message_time,
+        ).exists()
+
+    @database_sync_to_async
     def check_membership(self, room):
         user = self.user
         if user.role in ('admin', 'super_admin'):
             return True
         if user.id == room.client_id:
             return True
-        if room.providers.filter(id=user.id).exists():
-            return True
+        if user.role == 'provider':
+            from .models import ProviderMembership
+            return ProviderMembership.objects.filter(
+                room=room,
+                provider=user,
+                left_at__isnull=True,
+            ).exists()
         if room.extra_clients.filter(id=user.id).exists():
             return True
         return False
@@ -683,8 +716,6 @@ class ChatConsumer(AsyncWebsocketConsumer):
             ).distinct().order_by('timestamp')
 
             if role == 'provider':
-                wa_qs = wa_qs.filter(conversation__providers=self.user)
-
                 provider_windows = list(
                     ProviderMembership.objects
                     .filter(room=room, provider=self.user)

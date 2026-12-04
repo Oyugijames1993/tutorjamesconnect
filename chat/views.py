@@ -300,6 +300,13 @@ class InviteProviderView(APIView):
 
         room.providers.add(provider)
 
+        # Start a new membership window for this provider in this room.
+        from .models import ProviderMembership
+        ProviderMembership.objects.create(
+            room=room,
+            provider=provider,
+        )
+
         # Keep WhatsApp conversation assignments synchronized.
         for membership in room.whatsapp_members.select_related('client'):
             from whatsapp.models import WhatsAppConversation

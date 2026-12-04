@@ -38,12 +38,16 @@ class ChatRoom(models.Model):
         return f"{self.name} [{self.status}]"
 
     def is_member(self, user):
-        if user.role == 'admin':
+        if user.role in ('admin', 'super_admin'):
             return True
         if user.id == self.client_id:
             return True
-        if self.providers.filter(id=user.id).exists():
-            return True
+        if user.role == 'provider':
+            return ProviderMembership.objects.filter(
+                room=self,
+                provider=user,
+                left_at__isnull=True,
+            ).exists()
         if self.extra_clients.filter(id=user.id).exists():
             return True
         return False
