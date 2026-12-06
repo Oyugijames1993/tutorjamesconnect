@@ -272,7 +272,7 @@ class InviteProviderView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, room_id):
-        if request.user.role != 'admin':
+        if request.user.role not in ('admin', 'super_admin'):
             return Response(
                 {'error': 'Only admins can invite providers.'},
                 status=status.HTTP_403_FORBIDDEN,
