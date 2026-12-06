@@ -29,7 +29,7 @@ export default function ChatRoom() {
   const { user, logout } = useAuth()
   const { roomId }       = useParams()
   const navigate         = useNavigate()
-  const isAdmin          = user?.role === 'admin'
+  const isAdmin          = ['admin', 'super_admin'].includes(user?.role)
   const isProvider       = user?.role === 'provider'
 
   const [messages, setMessages]               = useState([])
