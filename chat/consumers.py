@@ -1,9 +1,14 @@
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 from collections import defaultdict
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.db import database_sync_to_async
 from asgiref.sync import sync_to_async
 from .models import ChatRoom, Message, SharedFile
+from whatsapp.models import WhatsAppRoomMember, WhatsAppConversation
+from whatsapp.services.messaging import send_whatsapp_text, WhatsAppAPIError
 from .moderation import moderate_message, ACTION_SEND, ACTION_HOLD, ACTION_BLOCK, ACTION_REDIRECT_ADMIN
 from accounts.push import send_push_to_users
 
@@ -219,6 +224,14 @@ class ChatConsumer(AsyncWebsocketConsumer):
             return
 
         msg, reply_preview = await self.save_message(room, body, 'sent', '', target, reply_to_id)
+
+        # Forward approved client-facing messages to WhatsApp.
+        if (
+            self.user.role in ("admin", "super_admin", "provider")
+            and target in ("everyone", "client")
+        ):
+            await self.send_whatsapp_message(room, body)
+
         await self.channel_layer.group_send(
             self.room_group,
             {
@@ -602,6 +615,62 @@ class ChatConsumer(AsyncWebsocketConsumer):
             return ChatRoom.objects.get(pk=self.room_id)
         except ChatRoom.DoesNotExist:
             return None
+
+    @database_sync_to_async
+    def send_whatsapp_message(self, room, body):
+        try:
+            membership = (
+                WhatsAppRoomMember.objects
+                .select_related("client")
+                .get(room=room)
+            )
+
+            conversation = (
+                WhatsAppConversation.objects
+                .select_related("client")
+                .get(client=membership.client)
+            )
+
+            sender_type = (
+                "provider"
+                if self.user.role == "provider"
+                else "admin"
+            )
+
+            return send_whatsapp_text(
+                conversation=conversation,
+                body=body,
+                sender_type=sender_type,
+                sender_user=self.user,
+            )
+
+        except WhatsAppRoomMember.DoesNotExist:
+            logger.warning(
+                "No WhatsApp client linked to room %s.",
+                room.id,
+            )
+
+        except WhatsAppRoomMember.MultipleObjectsReturned:
+            logger.error(
+                "Multiple WhatsApp clients linked to room %s. "
+                "Message not forwarded.",
+                room.id,
+            )
+
+        except WhatsAppConversation.DoesNotExist:
+            logger.warning(
+                "No WhatsApp conversation found for room %s.",
+                room.id,
+            )
+
+        except WhatsAppAPIError:
+            logger.exception(
+                "WhatsApp delivery failed for room %s.",
+                room.id,
+            )
+
+        return None
+
 
     @database_sync_to_async
     def get_file_url(self, file_id):
