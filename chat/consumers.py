@@ -779,7 +779,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
             from chat.models import ProviderMembership
 
             wa_qs = WhatsAppMessage.objects.filter(
-                conversation__client__room_memberships__room=room
+                conversation__client__room_memberships__room=room,
+                direction='inbound',
             ).select_related(
                 'conversation__client', 'sender_user'
             ).distinct().order_by('timestamp')
