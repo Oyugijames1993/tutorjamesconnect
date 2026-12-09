@@ -166,22 +166,33 @@ class PendingFilesView(APIView):
     def get(self, request):
         if request.user.role not in ['admin', 'super_admin']:
             return Response({'error': 'Admin only.'}, status=403)
+
         files = SharedFile.objects.filter(
             status='pending'
-        ).select_related('sender', 'room').order_by('-uploaded_at')
-        data = [
-            {
-                'id':                f.id,
-                'room':              f.room.id,
-                'room_name':         f.room.name,
-                'sender':            {'display_name': f.sender.display_name},
-                'file_name':         f.file_name,
-                'file_size_display': _format_size(f.file_size),
-            }
-            for f in files
-        ]
-        return Response(data)
+        ).select_related(
+            'sender', 'whatsapp_sender', 'room'
+        ).order_by('-uploaded_at')
 
+        data = []
+        for f in files:
+            if f.sender_id:
+                sender_name = f.sender.display_name
+            else:
+                sender_name = (
+                    f.whatsapp_sender.display_name
+                    or f.whatsapp_sender.client_number
+                )
+
+            data.append({
+                'id': f.id,
+                'room': f.room.id,
+                'room_name': f.room.name,
+                'sender': {'display_name': sender_name},
+                'file_name': f.file_name,
+                'file_size_display': _format_size(f.file_size),
+            })
+
+        return Response(data)
 
 class ApproveMessageView(APIView):
     permission_classes = [IsAuthenticated]

@@ -441,7 +441,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         if is_admin or is_owner:
             # Admin gets a real preview/download link before deciding.
             # The uploader can also re-check what they just sent.
-            file_url = await self.get_file_url(event['id'])
+            file_url = await self.get_file_url(event['id'], self.room_id)
 
         await self.send(text_data=json.dumps({
             'type':      'file',
@@ -457,6 +457,10 @@ class ChatConsumer(AsyncWebsocketConsumer):
         }))
 
     async def file_approved(self, event):
+        # Providers only receive files approved during their active room membership.
+        if not await self.provider_can_receive_live(event.get('time')):
+            return
+
         sender_name = event.get('sender_client_facing', event['sender']) if self.user.role == 'client' else event['sender']
         await self.send(text_data=json.dumps({
             'type':      'file',
@@ -673,9 +677,13 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
 
     @database_sync_to_async
-    def get_file_url(self, file_id):
+    def get_file_url(self, file_id, room_id):
         try:
-            f = SharedFile.objects.get(pk=file_id)
+            f = SharedFile.objects.get(
+                pk=file_id,
+                room_id=room_id,
+                status='pending',
+            )
             return f.file.url
         except SharedFile.DoesNotExist:
             return None
@@ -842,17 +850,41 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 .order_by('uploaded_at')[:20]
             )
         else:
-            # Providers and legacy app clients see approved/direct files
-            # and their own pending app uploads. WhatsApp pending files
-            # remain visible to admins only.
-            files = list(
-                room.files.filter(
-                    Q(status__in=['approved', 'direct']) |
-                    Q(sender=self.user, status='pending')
-                )
-                .select_related('sender', 'whatsapp_sender')
-                .order_by('uploaded_at')[:20]
+            # Providers and clients see approved/direct files and their own
+            # pending app uploads. WhatsApp pending files remain admin-only.
+            files_qs = room.files.filter(
+                Q(status__in=['approved', 'direct']) |
+                Q(sender=self.user, status='pending')
             )
+
+            if role == 'provider':
+                from .models import ProviderMembership
+
+                provider_windows = list(
+                    ProviderMembership.objects
+                    .filter(room=room, provider=self.user)
+                    .values_list('joined_at', 'left_at')
+                )
+
+                files_qs = [
+                    f for f in files_qs
+                    .select_related('sender', 'whatsapp_sender')
+                    .order_by('uploaded_at')
+                    if f.sender_id == self.user.id and f.status == 'pending'
+                    or any(
+                        joined <= f.uploaded_at and
+                        (left is None or f.uploaded_at <= left)
+                        for joined, left in provider_windows
+                    )
+                ][:20]
+            else:
+                files_qs = list(
+                    files_qs
+                    .select_related('sender', 'whatsapp_sender')
+                    .order_by('uploaded_at')[:20]
+                )
+
+            files = files_qs
 
         file_events = []
         for f in files:

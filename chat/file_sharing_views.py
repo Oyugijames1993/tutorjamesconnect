@@ -31,27 +31,50 @@ def _is_room_member(room, user):
         return True
     if user.id == room.client_id:
         return True
-    if room.providers.filter(id=user.id).exists():
-        return True
+    if user.role == 'provider':
+        from .models import ProviderMembership
+        return ProviderMembership.objects.filter(
+            room=room,
+            provider=user,
+            left_at__isnull=True,
+        ).exists()
     if room.extra_clients.filter(id=user.id).exists():
         return True
     return False
 
 
 def _room_everyone(room, exclude_id=None):
-    """Everyone who can see an approved/direct file in this room: all
-    admins, the client, any extra clients, and any providers — minus
-    whoever the caller wants excluded (typically the person who just
-    acted, so they don't get notified about their own action)."""
+    """Users currently entitled to receive file notifications in this room."""
     from accounts.models import CustomUser
-    people = list(CustomUser.objects.filter(role='admin'))
+    from .models import ProviderMembership
+
+    people = list(
+        CustomUser.objects.filter(role__in=['admin', 'super_admin'])
+    )
+
     if room.client_id:
         people.append(room.client)
+
     people.extend(room.extra_clients.all())
-    people.extend(room.providers.all())
+
+    active_provider_ids = ProviderMembership.objects.filter(
+        room=room,
+        left_at__isnull=True,
+    ).values_list('provider_id', flat=True).distinct()
+
+    people.extend(
+        CustomUser.objects.filter(
+            id__in=active_provider_ids,
+            role='provider',
+        )
+    )
+
+    unique_people = {person.id: person for person in people}
+
     if exclude_id is not None:
-        people = [p for p in people if p.id != exclude_id]
-    return people
+        unique_people.pop(exclude_id, None)
+
+    return list(unique_people.values())
 
 
 class UploadFileView(APIView):
@@ -247,10 +270,13 @@ class RejectFileView(APIView):
             )
         )
 
-        _push_to_group(f'chat_{shared.room_id}', {
-            'type':    'system_message',
-            'message': f'A file from {sender_name} was not approved.',
-        })
+        # WhatsApp pending files are admin-only.
+        # Do not expose their rejection to providers or other room members.
+        if shared.sender_id:
+            _push_to_group(f'chat_{shared.room_id}', {
+                'type':    'system_message',
+                'message': f'A file from {sender_name} was not approved.',
+            })
 
         # Resolve the pending bubble for an app uploader.
         # WhatsApp clients have no app socket, so only admins receive this event.

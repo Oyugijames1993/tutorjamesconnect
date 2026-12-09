@@ -2,6 +2,13 @@
 import os
 import json
 import logging
+import mimetypes
+import re
+import requests
+from urllib.parse import urlparse
+
+from django.conf import settings
+from django.core.files.base import ContentFile
 
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -15,9 +22,116 @@ from .models import (
     WhatsAppRoomMember,
 )
 
-from chat.models import ChatRoom, next_client_room_name
+from chat.models import ChatRoom, SharedFile, next_client_room_name
 
 logger = logging.getLogger(__name__)
+
+
+def download_whatsapp_media(media_id, message_type, media_data):
+    """
+    Download incoming WhatsApp media through Meta's Graph API.
+    Returns (ContentFile, filename, content_type, file_size).
+    """
+
+    limits = {
+        'image': 5 * 1024 * 1024,
+        'audio': 16 * 1024 * 1024,
+        'video': 16 * 1024 * 1024,
+        'document': 100 * 1024 * 1024,
+        'sticker': 500 * 1024,
+    }
+
+    max_size = limits.get(message_type)
+
+    if not max_size:
+        raise ValueError(f"Unsupported WhatsApp media type: {message_type}")
+
+    token = settings.WHATSAPP_ACCESS_TOKEN
+    version = settings.WHATSAPP_API_VERSION
+
+    if not token:
+        raise ValueError("WhatsApp access token is not configured.")
+
+    headers = {'Authorization': f'Bearer {token}'}
+
+    metadata_url = f"https://graph.facebook.com/{version}/{media_id}"
+
+    response = requests.get(
+        metadata_url,
+        headers=headers,
+        timeout=30,
+    )
+    response.raise_for_status()
+
+    metadata = response.json()
+    media_url = metadata.get('url')
+
+    if not media_url:
+        raise ValueError("Meta did not return a media download URL.")
+
+    parsed_url = urlparse(media_url)
+    hostname = (parsed_url.hostname or "").lower()
+
+    trusted_hosts = (
+        hostname == "lookaside.fbsbx.com"
+        or hostname.endswith(".fbcdn.net")
+        or hostname == "graph.facebook.com"
+        or hostname.endswith(".facebook.com")
+    )
+
+    if parsed_url.scheme != "https" or not trusted_hosts:
+        raise ValueError("Untrusted WhatsApp media download URL.")
+
+    content_type = (
+        metadata.get('mime_type')
+        or media_data.get('mime_type')
+        or 'application/octet-stream'
+    )
+
+    reported_size = int(metadata.get('file_size') or 0)
+
+    if reported_size > max_size:
+        raise ValueError("WhatsApp media exceeds the permitted size.")
+
+    filename = (
+        media_data.get('filename')
+        or f"{media_id}{mimetypes.guess_extension(content_type) or '.bin'}"
+    )
+
+    filename = re.sub(r'[^A-Za-z0-9._-]', '_', filename)
+    filename = filename[:200] or f"{media_id}.bin"
+
+    chunks = []
+    total_size = 0
+
+    with requests.get(
+        media_url,
+        headers=headers,
+        stream=True,
+        timeout=(15, 60),
+    ) as download:
+        download.raise_for_status()
+
+        for chunk in download.iter_content(chunk_size=64 * 1024):
+            if not chunk:
+                continue
+
+            total_size += len(chunk)
+
+            if total_size > max_size:
+                raise ValueError("Downloaded WhatsApp media exceeds size limit.")
+
+            chunks.append(chunk)
+
+    if total_size == 0:
+        raise ValueError("Downloaded WhatsApp media is empty.")
+
+    if reported_size and total_size != reported_size:
+        raise ValueError("Downloaded media size does not match Meta metadata.")
+
+    uploaded_file = ContentFile(b''.join(chunks), name=filename)
+
+    return uploaded_file, filename, content_type, total_size
 
 
 def process_whatsapp_status(status_data):
@@ -67,6 +181,162 @@ def process_whatsapp_status(status_data):
     except Exception:
         logger.exception("Failed to process WhatsApp status update.")
         raise
+
+
+
+def create_whatsapp_shared_file(room, client, message, message_type):
+    """
+    Download incoming WhatsApp media and save it through SharedFile.
+    """
+
+    if room.status == 'closed':
+        logger.warning("WhatsApp file ignored: room %s is closed.", room.id)
+        return None
+
+    if not room.files_enabled:
+        logger.warning("WhatsApp file ignored: files disabled in room %s.", room.id)
+        return None
+
+    media_data = message.get(message_type, {})
+    media_id = media_data.get('id')
+
+    if not media_id:
+        raise ValueError(f"WhatsApp {message_type} message has no media ID.")
+
+    uploaded_file, filename, content_type, file_size = (
+        download_whatsapp_media(media_id, message_type, media_data)
+    )
+
+    needs_approval = room.client_files_need_approval
+    file_status = 'pending' if needs_approval else 'direct'
+
+    shared = SharedFile.objects.create(
+        room=room,
+        sender=None,
+        whatsapp_sender=client,
+        file=uploaded_file,
+        file_name=filename,
+        file_size=file_size,
+        status=file_status
+    )
+
+    sender_name = client.display_name or client.client_number
+
+    from chat.file_sharing_views import (
+        _format_size,
+        _push_to_group,
+        _room_everyone,
+    )
+    from accounts.push import send_push_to_users
+    from accounts.models import CustomUser
+
+    file_size_display = _format_size(shared.file_size)
+    file_url = shared.file.url
+
+    if needs_approval:
+
+        def notify_pending_file():
+            try:
+                _push_to_group('admin_pending', {
+                    'type': 'pending_file',
+                    'id': shared.id,
+                    'file_name': shared.file_name,
+                    'file_size': file_size_display,
+                    'file_url': file_url,
+                    'sender': sender_name,
+                    'room_id': room.id,
+                    'room_name': room.name,
+                })
+
+                _push_to_group(f'chat_{room.id}', {
+                    'type': 'pending_file_room',
+                    'id': shared.id,
+                    'file_name': shared.file_name,
+                    'file_size': file_size_display,
+                    'sender': sender_name,
+                    'sender_id': None,
+                    'role': 'client',
+                    'time': shared.uploaded_at.isoformat(),
+                })
+
+                send_push_to_users(
+                    CustomUser.objects.filter(role='admin'),
+                    title=f'File needs approval — {room.name}',
+                    body=f'{sender_name} sent {shared.file_name}',
+                    sound_type='pending',
+                    url=f'/chat/{room.id}',
+                )
+
+            except Exception:
+                logger.exception(
+                    "Failed to notify admins about WhatsApp file %s",
+                    shared.id
+                )
+
+        transaction.on_commit(notify_pending_file)
+
+    else:
+
+        def notify_direct_file():
+            try:
+                _push_to_group(f'chat_{room.id}', {
+                    'type': 'file_approved',
+                    'id': shared.id,
+                    'file_name': shared.file_name,
+                    'file_size': file_size_display,
+                    'file_url': file_url,
+                    'sender': sender_name,
+                    'sender_client_facing': sender_name,
+                    'role': 'client',
+                    'time': shared.uploaded_at.isoformat(),
+                })
+
+                everyone = _room_everyone(room)
+
+                client_recipients = [
+                    recipient for recipient in everyone
+                    if recipient.role == 'client'
+                ]
+
+                non_client_recipients = [
+                    recipient for recipient in everyone
+                    if recipient.role != 'client'
+                ]
+
+                if client_recipients:
+                    send_push_to_users(
+                        client_recipients,
+                        title=f'{sender_name} — {room.name}',
+                        body=f'Shared a file: {shared.file_name}',
+                        sound_type='message',
+                        url=f'/chat/{room.id}',
+                    )
+
+                if non_client_recipients:
+                    send_push_to_users(
+                        non_client_recipients,
+                        title=f'{sender_name} — {room.name}',
+                        body=f'Shared a file: {shared.file_name}',
+                        sound_type='message',
+                        url=f'/chat/{room.id}',
+                    )
+
+            except Exception:
+                logger.exception(
+                    "Failed to notify room about WhatsApp file %s",
+                    shared.id
+                )
+
+        transaction.on_commit(notify_direct_file)
+
+    logger.info(
+        "WhatsApp file saved: file=%s room=%s status=%s",
+        shared.id,
+        room.id,
+        file_status
+    )
+
+    return shared
 
 
 @csrf_exempt
@@ -156,6 +426,12 @@ def whatsapp_webhook(request):
                             or list_reply.get('title')
                             or ''
                         )
+
+                    elif message_type in (
+                        'image', 'audio', 'video', 'document', 'sticker'
+                    ):
+                        media_data = message.get(message_type, {})
+                        body = media_data.get('caption', '') or ''
 
                     # STEP 5: Save client, conversation and message
                     try:
@@ -261,6 +537,17 @@ def whatsapp_webhook(request):
                                 metadata=message
                             )
 
+                            # Download and save incoming WhatsApp attachments.
+                            if message_type in (
+                                'image', 'audio', 'video', 'document', 'sticker'
+                            ):
+                                create_whatsapp_shared_file(
+                                    room=room,
+                                    client=client,
+                                    message=message,
+                                    message_type=message_type
+                                )
+
                             conversation.last_activity_at = timezone.now()
                             conversation.save(
                                 update_fields=['last_activity_at']
@@ -314,7 +601,10 @@ def whatsapp_webhook(request):
                         logger.exception(
                             "Failed to process incoming WhatsApp message."
                         )
-                        raise
+                        return JsonResponse(
+                            {'status': 'message processing failed'},
+                            status=500
+                        )
 
         # STEP 6: Acknowledge receipt to Meta
         return JsonResponse({'status': 'received'}, status=200)
