@@ -548,9 +548,14 @@ def whatsapp_webhook(request):
                                     message_type=message_type
                                 )
 
-                            conversation.last_activity_at = timezone.now()
+                            now = timezone.now()
+                            conversation.last_activity_at = now
+                            conversation.last_inbound_message_at = now
                             conversation.save(
-                                update_fields=['last_activity_at']
+                                update_fields=[
+                                    'last_activity_at',
+                                    'last_inbound_message_at',
+                                ]
                             )
 
                             # Prepare live WhatsApp broadcast.

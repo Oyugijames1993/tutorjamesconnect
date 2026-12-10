@@ -1,5 +1,11 @@
+import logging
+import mimetypes
+from whatsapp.services.file_validation import validate_uploaded_file
+from whatsapp.models import WhatsAppRoomMember, WhatsAppConversation
+from whatsapp.services.messaging import send_whatsapp_file, WhatsAppAPIError
 import os
 from django.utils import timezone
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -11,6 +17,9 @@ from asgiref.sync import async_to_sync
 
 from .models import ChatRoom, SharedFile
 from accounts.push import send_push_to_user, send_push_to_users
+
+
+logger = logging.getLogger(__name__)
 
 
 def _format_size(n_bytes):
@@ -77,6 +86,74 @@ def _room_everyone(room, exclude_id=None):
     return list(unique_people.values())
 
 
+def _send_file_to_whatsapp(shared):
+    """
+    Forward an approved/direct app-uploaded file to the room's
+    linked WhatsApp client.
+    """
+    if not shared.sender_id:
+        return None
+
+    sender = shared.sender
+
+    if sender.role not in ("admin", "super_admin", "provider"):
+        return None
+
+    try:
+        membership = (
+            WhatsAppRoomMember.objects
+            .select_related("client")
+            .get(room=shared.room)
+        )
+
+        conversation = WhatsAppConversation.objects.get(
+            client=membership.client
+        )
+
+        sender_type = (
+            "provider" if sender.role == "provider" else "admin"
+        )
+
+        return send_whatsapp_file(
+            conversation=conversation,
+            shared_file=shared,
+            sender_type=sender_type,
+            sender_user=sender,
+        )
+
+    except WhatsAppRoomMember.DoesNotExist:
+        logger.warning(
+            "No WhatsApp client linked to room %s.",
+            shared.room_id,
+        )
+
+    except WhatsAppRoomMember.MultipleObjectsReturned:
+        logger.error(
+            "Multiple WhatsApp clients linked to room %s.",
+            shared.room_id,
+        )
+
+    except WhatsAppConversation.DoesNotExist:
+        logger.warning(
+            "No WhatsApp conversation found for room %s.",
+            shared.room_id,
+        )
+
+    except WhatsAppAPIError:
+        logger.exception(
+            "WhatsApp file delivery failed for SharedFile %s.",
+            shared.id,
+        )
+
+    except Exception:
+        logger.exception(
+            "Unexpected error forwarding SharedFile %s to WhatsApp.",
+            shared.id,
+        )
+
+    return None
+
+
 class UploadFileView(APIView):
     permission_classes = [IsAuthenticated]
     parser_classes     = [MultiPartParser, FormParser]
@@ -97,6 +174,12 @@ class UploadFileView(APIView):
         uploaded = request.FILES.get('file')
         if not uploaded:
             return Response({'error': 'No file provided.'}, status=400)
+
+        try:
+            file_info = validate_uploaded_file(uploaded)
+            file_type = file_info["message_type"]
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=400)
 
         needs_approval = True
         if user.role == 'admin':
@@ -162,6 +245,9 @@ class UploadFileView(APIView):
                 'status':  'pending',
             }, status=status.HTTP_201_CREATED)
 
+        # Forward directly approved app uploads to the linked WhatsApp client.
+        _send_file_to_whatsapp(shared)
+
         _push_to_group(f'chat_{room.id}', {
             'type':      'file_approved',
             'id':        shared.id,
@@ -206,10 +292,18 @@ class ApproveFileView(APIView):
         if request.user.role not in ['admin', 'super_admin']:
             return Response({'error': 'Admin only.'}, status=403)
 
-        shared = get_object_or_404(SharedFile, pk=file_id, status='pending')
-        shared.status      = 'approved'
-        shared.approved_at = timezone.now()
-        shared.save()
+        with transaction.atomic():
+            shared = get_object_or_404(
+                SharedFile.objects.select_for_update(),
+                pk=file_id,
+                status='pending',
+            )
+            shared.status = 'approved'
+            shared.approved_at = timezone.now()
+            shared.save()
+
+        # Forward approved app-uploaded files to the linked WhatsApp client.
+        _send_file_to_whatsapp(shared)
 
         try:
             file_url = shared.file.url
