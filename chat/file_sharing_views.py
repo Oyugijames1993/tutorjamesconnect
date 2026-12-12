@@ -36,20 +36,7 @@ def _push_to_group(group_name, payload):
 
 
 def _is_room_member(room, user):
-    if user.role == 'admin':
-        return True
-    if user.id == room.client_id:
-        return True
-    if user.role == 'provider':
-        from .models import ProviderMembership
-        return ProviderMembership.objects.filter(
-            room=room,
-            provider=user,
-            left_at__isnull=True,
-        ).exists()
-    if room.extra_clients.filter(id=user.id).exists():
-        return True
-    return False
+    return room.is_member(user)
 
 
 def _room_everyone(room, exclude_id=None):
