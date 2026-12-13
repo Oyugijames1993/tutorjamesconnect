@@ -355,6 +355,7 @@ def send_whatsapp_file(
         body=filename,
         message_type=message_type,
         direction="outbound",
+        shared_file=shared_file,
         whatsapp_message_id=messages[0]["id"],
         status="sent",
         metadata={

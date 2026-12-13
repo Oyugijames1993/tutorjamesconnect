@@ -166,6 +166,22 @@ def process_whatsapp_status(status_data):
 
         message.save(update_fields=['status', 'metadata'])
 
+        if message.shared_file_id:
+            shared_file = message.shared_file
+            shared_file.whatsapp_delivery_status = new_status
+
+            if new_status == 'failed':
+                shared_file.whatsapp_delivery_error = str(
+                    status_data.get('errors', [])
+                )
+            else:
+                shared_file.whatsapp_delivery_error = ''
+
+            shared_file.save(update_fields=[
+                'whatsapp_delivery_status',
+                'whatsapp_delivery_error',
+            ])
+
         logger.info(
             "WhatsApp message status updated: message=%s, status=%s",
             whatsapp_message_id,
@@ -593,6 +609,21 @@ def whatsapp_webhook(request):
                             transaction.on_commit(
                                 broadcast_whatsapp_message
                             )
+
+                            def retry_pending_files():
+                                try:
+                                    from chat.file_sharing_views import (
+                                        retry_pending_whatsapp_files,
+                                    )
+                                    retry_pending_whatsapp_files(room.id)
+                                except Exception:
+                                    logger.exception(
+                                        "Failed to retry pending WhatsApp files "
+                                        "for room %s",
+                                        room.id,
+                                    )
+
+                            transaction.on_commit(retry_pending_files)
 
                             logger.info(
                                 "WhatsApp message saved: client=%s, "

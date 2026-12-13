@@ -178,6 +178,14 @@ class WhatsAppMessage(models.Model):
 
     metadata = models.JSONField(default=dict, blank=True)
 
+    shared_file = models.ForeignKey(
+        'chat.SharedFile',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='whatsapp_messages',
+    )
+
     timestamp = models.DateTimeField(auto_now_add=True)
 
     class Meta:

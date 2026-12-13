@@ -139,6 +139,23 @@ class SharedFile(models.Model):
     uploaded_at = models.DateTimeField(auto_now_add=True)
     approved_at = models.DateTimeField(null=True, blank=True)
 
+    WHATSAPP_DELIVERY_STATUS_CHOICES = [
+        ('not_applicable', 'Not applicable'),
+        ('pending', 'Pending'),
+        ('sent', 'Sent'),
+        ('delivered', 'Delivered'),
+        ('read', 'Read'),
+        ('failed', 'Failed'),
+    ]
+
+    whatsapp_delivery_status = models.CharField(
+        max_length=20,
+        choices=WHATSAPP_DELIVERY_STATUS_CHOICES,
+        default='not_applicable',
+    )
+    whatsapp_delivery_error = models.TextField(blank=True)
+    whatsapp_sent_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         constraints = [
             models.CheckConstraint(

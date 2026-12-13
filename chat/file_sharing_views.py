@@ -75,8 +75,8 @@ def _room_everyone(room, exclude_id=None):
 
 def _send_file_to_whatsapp(shared):
     """
-    Forward an approved/direct app-uploaded file to the room's
-    linked WhatsApp client.
+    Forward an approved/direct app-uploaded file to the linked
+    WhatsApp client and persist its delivery state.
     """
     if not shared.sender_id:
         return None
@@ -101,44 +101,109 @@ def _send_file_to_whatsapp(shared):
             "provider" if sender.role == "provider" else "admin"
         )
 
-        return send_whatsapp_file(
+        message = send_whatsapp_file(
             conversation=conversation,
             shared_file=shared,
             sender_type=sender_type,
             sender_user=sender,
         )
 
-    except WhatsAppRoomMember.DoesNotExist:
-        logger.warning(
-            "No WhatsApp client linked to room %s.",
-            shared.room_id,
+        shared.whatsapp_delivery_status = "sent"
+        shared.whatsapp_sent_at = timezone.now()
+        shared.whatsapp_delivery_error = ""
+        shared.save(update_fields=[
+            "whatsapp_delivery_status",
+            "whatsapp_sent_at",
+            "whatsapp_delivery_error",
+        ])
+
+        return message
+
+    except WhatsAppAPIError as error:
+        error_text = str(error)
+        window_closed = (
+            "24-hour" in error_text.lower()
+            or "no recent inbound" in error_text.lower()
         )
 
-    except WhatsAppRoomMember.MultipleObjectsReturned:
-        logger.error(
-            "Multiple WhatsApp clients linked to room %s.",
-            shared.room_id,
+        shared.whatsapp_delivery_status = (
+            "pending" if window_closed else "failed"
         )
+        shared.whatsapp_delivery_error = error_text
+        shared.save(update_fields=[
+            "whatsapp_delivery_status",
+            "whatsapp_delivery_error",
+        ])
 
-    except WhatsAppConversation.DoesNotExist:
-        logger.warning(
-            "No WhatsApp conversation found for room %s.",
-            shared.room_id,
-        )
-
-    except WhatsAppAPIError:
         logger.exception(
-            "WhatsApp file delivery failed for SharedFile %s.",
+            "WhatsApp delivery failed for SharedFile %s.",
             shared.id,
         )
 
-    except Exception:
+    except WhatsAppRoomMember.DoesNotExist:
+        error_text = "No WhatsApp client is linked to this room."
+        logger.warning("%s Room: %s", error_text, shared.room_id)
+        shared.whatsapp_delivery_status = "failed"
+        shared.whatsapp_delivery_error = error_text
+        shared.save(update_fields=[
+            "whatsapp_delivery_status",
+            "whatsapp_delivery_error",
+        ])
+
+    except WhatsAppRoomMember.MultipleObjectsReturned:
+        error_text = "Multiple WhatsApp clients are linked to this room."
+        logger.error("%s Room: %s", error_text, shared.room_id)
+        shared.whatsapp_delivery_status = "failed"
+        shared.whatsapp_delivery_error = error_text
+        shared.save(update_fields=[
+            "whatsapp_delivery_status",
+            "whatsapp_delivery_error",
+        ])
+
+    except WhatsAppConversation.DoesNotExist:
+        error_text = "No WhatsApp conversation exists for the linked client."
+        logger.warning("%s Room: %s", error_text, shared.room_id)
+        shared.whatsapp_delivery_status = "failed"
+        shared.whatsapp_delivery_error = error_text
+        shared.save(update_fields=[
+            "whatsapp_delivery_status",
+            "whatsapp_delivery_error",
+        ])
+
+    except Exception as error:
         logger.exception(
             "Unexpected error forwarding SharedFile %s to WhatsApp.",
             shared.id,
         )
+        shared.whatsapp_delivery_status = "failed"
+        shared.whatsapp_delivery_error = str(error)
+        shared.save(update_fields=[
+            "whatsapp_delivery_status",
+            "whatsapp_delivery_error",
+        ])
 
     return None
+
+
+def retry_pending_whatsapp_files(room_id):
+    """
+    Retry approved/direct app-uploaded files awaiting WhatsApp delivery.
+    Called after a new inbound WhatsApp message reopens the service window.
+    """
+    pending_files = (
+        SharedFile.objects
+        .filter(
+            room_id=room_id,
+            status__in=("approved", "direct"),
+            whatsapp_delivery_status="pending",
+            sender__isnull=False,
+        )
+        .select_related("sender", "room")
+        .order_by("uploaded_at")
+    )
+
+    for shared in pending_files:
+        _send_file_to_whatsapp(shared)
 
 
 class UploadFileView(APIView):
@@ -169,7 +234,7 @@ class UploadFileView(APIView):
             return Response({'error': str(exc)}, status=400)
 
         needs_approval = True
-        if user.role == 'admin':
+        if user.role in ('admin', 'super_admin'):
             needs_approval = False
         elif user.role == 'client' and not room.client_files_need_approval:
             needs_approval = False
@@ -266,9 +331,11 @@ class UploadFileView(APIView):
                 url=f'/chat/{room.id}',
             )
         return Response({
-            'detail':  'File shared.',
+            'detail': 'File shared in room.',
             'file_id': shared.id,
-            'status':  'direct',
+            'status': shared.status,
+            'whatsapp_delivery_status': shared.whatsapp_delivery_status,
+            'whatsapp_delivery_error': shared.whatsapp_delivery_error,
         }, status=status.HTTP_201_CREATED)
 
 
@@ -328,7 +395,13 @@ class ApproveFileView(APIView):
             url=f'/chat/{shared.room_id}',
         )
 
-        return Response({'detail': 'File approved and delivered to room.'})
+        return Response({
+            'detail': 'File approved and shared in room.',
+            'file_id': shared.id,
+            'status': shared.status,
+            'whatsapp_delivery_status': shared.whatsapp_delivery_status,
+            'whatsapp_delivery_error': shared.whatsapp_delivery_error,
+        })
 
 
 class RejectFileView(APIView):
