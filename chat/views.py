@@ -7,7 +7,7 @@ from django.shortcuts import get_object_or_404
 from django.db.models import Q
 from .models import ChatRoom, Message, SharedFile
 from .serializers import ChatRoomSerializer, MessageSerializer
-from .moderation import moderate_message, ACTION_SEND, ACTION_HOLD, ACTION_BLOCK
+from .moderation import moderate_message, ACTION_SEND, ACTION_HOLD, ACTION_BLOCK, ACTION_REDIRECT_ADMIN
 
 
 def _format_size(n_bytes):
@@ -65,6 +65,8 @@ class MessageListView(generics.ListAPIView):
         if not room.is_member(user):
             return Message.objects.none()
         qs = room.messages.filter(status__in=['sent', 'approved'])
+        if user.role not in ('admin', 'super_admin'):
+            qs = qs.filter(~Q(target='admin') | Q(sender=user))
         if user.role == 'provider':
             # Same membership-window scoping as the WebSocket history path
             # in consumers.py — never show messages sent while this
@@ -119,6 +121,21 @@ class SendMessageView(APIView):
             return Response(
                 {'error': reason},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if action == ACTION_REDIRECT_ADMIN:
+            msg = Message.objects.create(
+                room=room,
+                sender=user,
+                body=body,
+                status='sent',
+                target='admin',
+                flagged=bool(reason),
+                flag_reason=reason or '',
+            )
+            return Response(
+                MessageSerializer(msg).data,
+                status=status.HTTP_201_CREATED,
             )
 
         if action == ACTION_HOLD:

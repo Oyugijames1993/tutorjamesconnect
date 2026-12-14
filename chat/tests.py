@@ -1,11 +1,14 @@
 from unittest.mock import patch, Mock
+from channels.testing import WebsocketCommunicator
+from channels.routing import URLRouter
+from chat.routing import websocket_urlpatterns
 
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 from accounts.models import CustomUser
-from chat.models import ChatRoom, SharedFile
+from chat.models import ChatRoom, SharedFile, Message
 from chat.file_sharing_views import (
     _send_file_to_whatsapp,
     UploadFileView,
@@ -180,3 +183,312 @@ class WhatsAppFileDeliveryTests(TestCase):
 
         self.assertEqual(uploaded_file.status, "direct")
         mock_send_whatsapp.assert_called_once_with(uploaded_file)
+
+
+class MessageVisibilityTests(TestCase):
+
+    def setUp(self):
+        self.admin = CustomUser.objects.create_user(
+            username="visibility_admin",
+            email="visibility_admin@test.com",
+            password="testpass123",
+            role="admin",
+        )
+
+        self.super_admin = CustomUser.objects.create_user(
+            username="visibility_superadmin",
+            email="visibility_superadmin@test.com",
+            password="testpass123",
+            role="super_admin",
+        )
+
+        self.client_user = CustomUser.objects.create_user(
+            username="visibility_client",
+            email="visibility_client@test.com",
+            password="testpass123",
+            role="client",
+        )
+
+        self.provider = CustomUser.objects.create_user(
+            username="visibility_provider",
+            email="visibility_provider@test.com",
+            password="testpass123",
+            role="provider",
+        )
+
+        self.other_client = CustomUser.objects.create_user(
+            username="visibility_other_client",
+            email="visibility_other_client@test.com",
+            password="testpass123",
+            role="client",
+        )
+
+        self.room = ChatRoom.objects.create(
+            name="Visibility Test Room",
+            client=self.client_user,
+            admin=self.admin,
+        )
+
+        from chat.models import ProviderMembership
+        self.membership = ProviderMembership.objects.create(
+            room=self.room,
+            provider=self.provider,
+        )
+
+        self.everyone_message = Message.objects.create(
+            room=self.room,
+            sender=self.admin,
+            body="General announcement",
+            status="sent",
+            target="everyone",
+        )
+
+        self.admin_only_message = Message.objects.create(
+            room=self.room,
+            sender=self.admin,
+            body="Private price discussion",
+            status="sent",
+            target="admin",
+        )
+
+        self.client_own_admin_message = Message.objects.create(
+            room=self.room,
+            sender=self.client_user,
+            body="My private pricing question",
+            status="sent",
+            target="admin",
+        )
+
+        self.provider_own_admin_message = Message.objects.create(
+            room=self.room,
+            sender=self.provider,
+            body="My private pricing response",
+            status="sent",
+            target="admin",
+        )
+
+        self.other_client_message = Message.objects.create(
+            room=self.room,
+            sender=self.other_client,
+            body="Another client's private message",
+            status="sent",
+            target="admin",
+        )
+
+    def get_message_ids(self, user):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from chat.views import MessageListView
+
+        factory = APIRequestFactory()
+        request = factory.get(
+            f"/chat/rooms/{self.room.pk}/messages/"
+        )
+        force_authenticate(request, user=user)
+
+        response = MessageListView.as_view()(
+            request,
+            room_id=self.room.pk,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        return {item["id"] for item in response.data}
+
+    def test_client_sees_general_and_own_admin_only_messages(self):
+        visible = self.get_message_ids(self.client_user)
+
+        self.assertIn(self.everyone_message.id, visible)
+        self.assertIn(self.client_own_admin_message.id, visible)
+        self.assertNotIn(self.admin_only_message.id, visible)
+        self.assertNotIn(self.provider_own_admin_message.id, visible)
+        self.assertNotIn(self.other_client_message.id, visible)
+
+    def test_provider_sees_general_and_own_admin_only_messages(self):
+        visible = self.get_message_ids(self.provider)
+
+        self.assertIn(self.everyone_message.id, visible)
+        self.assertIn(self.provider_own_admin_message.id, visible)
+        self.assertNotIn(self.admin_only_message.id, visible)
+        self.assertNotIn(self.client_own_admin_message.id, visible)
+        self.assertNotIn(self.other_client_message.id, visible)
+
+    def test_admin_sees_all_admin_only_messages(self):
+        visible = self.get_message_ids(self.admin)
+
+        self.assertIn(self.admin_only_message.id, visible)
+        self.assertIn(self.client_own_admin_message.id, visible)
+        self.assertIn(self.provider_own_admin_message.id, visible)
+        self.assertIn(self.other_client_message.id, visible)
+
+    def test_super_admin_sees_all_admin_only_messages(self):
+        visible = self.get_message_ids(self.super_admin)
+
+        self.assertIn(self.admin_only_message.id, visible)
+        self.assertIn(self.client_own_admin_message.id, visible)
+        self.assertIn(self.provider_own_admin_message.id, visible)
+        self.assertIn(self.other_client_message.id, visible)
+
+
+@override_settings(
+    CHANNEL_LAYERS={
+        "default": {
+            "BACKEND": "channels.layers.InMemoryChannelLayer",
+        }
+    }
+)
+class WebSocketMessageVisibilityTests(TransactionTestCase):
+
+    def setUp(self):
+        from chat.models import ProviderMembership
+
+        self.admin = CustomUser.objects.create_user(
+            username="ws_visibility_admin",
+            email="ws_visibility_admin@test.com",
+            password="testpass123",
+            role="admin",
+        )
+
+        self.super_admin = CustomUser.objects.create_user(
+            username="ws_visibility_superadmin",
+            email="ws_visibility_superadmin@test.com",
+            password="testpass123",
+            role="super_admin",
+        )
+
+        self.client_user = CustomUser.objects.create_user(
+            username="ws_visibility_client",
+            email="ws_visibility_client@test.com",
+            password="testpass123",
+            role="client",
+        )
+
+        self.provider = CustomUser.objects.create_user(
+            username="ws_visibility_provider",
+            email="ws_visibility_provider@test.com",
+            password="testpass123",
+            role="provider",
+        )
+
+        self.other_client = CustomUser.objects.create_user(
+            username="ws_visibility_other_client",
+            email="ws_visibility_other_client@test.com",
+            password="testpass123",
+            role="client",
+        )
+
+        self.room = ChatRoom.objects.create(
+            name="WebSocket Visibility Test Room",
+            client=self.client_user,
+            admin=self.admin,
+        )
+
+        ProviderMembership.objects.create(
+            room=self.room,
+            provider=self.provider,
+        )
+
+        self.everyone_message = Message.objects.create(
+            room=self.room,
+            sender=self.admin,
+            body="General announcement",
+            status="sent",
+            target="everyone",
+        )
+
+        self.admin_only_message = Message.objects.create(
+            room=self.room,
+            sender=self.admin,
+            body="Private admin discussion",
+            status="sent",
+            target="admin",
+        )
+
+        self.client_own_admin_message = Message.objects.create(
+            room=self.room,
+            sender=self.client_user,
+            body="Client private question",
+            status="sent",
+            target="admin",
+        )
+
+        self.provider_own_admin_message = Message.objects.create(
+            room=self.room,
+            sender=self.provider,
+            body="Provider private response",
+            status="sent",
+            target="admin",
+        )
+
+        self.other_client_message = Message.objects.create(
+            room=self.room,
+            sender=self.other_client,
+            body="Another client's private message",
+            status="sent",
+            target="admin",
+        )
+
+    async def get_visible_message_ids(self, user):
+        application = URLRouter(websocket_urlpatterns)
+
+        async def authenticated_application(scope, receive, send):
+            scope = dict(scope)
+            scope["user"] = user
+            await application(scope, receive, send)
+
+        communicator = WebsocketCommunicator(
+            authenticated_application,
+            f"/ws/chat/{self.room.pk}/",
+        )
+
+        connected, _ = await communicator.connect()
+        self.assertTrue(connected, "WebSocket connection was rejected.")
+
+        visible_ids = set()
+
+        try:
+            while True:
+                event = await communicator.receive_json_from(timeout=3)
+
+                if event.get("type") == "presence_snapshot":
+                    break
+
+                if event.get("type") == "message":
+                    visible_ids.add(event["id"])
+
+        finally:
+            await communicator.disconnect()
+
+        return visible_ids
+
+    async def test_client_visibility(self):
+        visible = await self.get_visible_message_ids(self.client_user)
+
+        self.assertIn(self.everyone_message.id, visible)
+        self.assertIn(self.client_own_admin_message.id, visible)
+        self.assertNotIn(self.admin_only_message.id, visible)
+        self.assertNotIn(self.provider_own_admin_message.id, visible)
+        self.assertNotIn(self.other_client_message.id, visible)
+
+    async def test_provider_visibility(self):
+        visible = await self.get_visible_message_ids(self.provider)
+
+        self.assertIn(self.everyone_message.id, visible)
+        self.assertIn(self.provider_own_admin_message.id, visible)
+        self.assertNotIn(self.admin_only_message.id, visible)
+        self.assertNotIn(self.client_own_admin_message.id, visible)
+        self.assertNotIn(self.other_client_message.id, visible)
+
+    async def test_admin_visibility(self):
+        visible = await self.get_visible_message_ids(self.admin)
+
+        self.assertIn(self.admin_only_message.id, visible)
+        self.assertIn(self.client_own_admin_message.id, visible)
+        self.assertIn(self.provider_own_admin_message.id, visible)
+        self.assertIn(self.other_client_message.id, visible)
+
+    async def test_super_admin_visibility(self):
+        visible = await self.get_visible_message_ids(self.super_admin)
+
+        self.assertIn(self.admin_only_message.id, visible)
+        self.assertIn(self.client_own_admin_message.id, visible)
+        self.assertIn(self.provider_own_admin_message.id, visible)
+        self.assertIn(self.other_client_message.id, visible)

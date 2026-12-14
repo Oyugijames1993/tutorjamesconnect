@@ -8,7 +8,7 @@ class MessageSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Message
-        fields = ['id', 'room', 'sender', 'body', 'status', 'flagged', 'flag_reason', 'timestamp']
+        fields = ['id', 'room', 'sender', 'body', 'status', 'target', 'flagged', 'flag_reason', 'timestamp']
 
 class ChatRoomSerializer(serializers.ModelSerializer):
     client        = UserSerializer(read_only=True)

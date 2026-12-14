@@ -151,8 +151,23 @@ def moderate_message(sender_role, body):
         block          — reject, not saved
     """
     # Admin messages are never moderated
-    if sender_role == 'admin':
+    if sender_role == 'super_admin':
         return ACTION_SEND, None
+
+    # Admins cannot share personal contact details.
+    # Check this BEFORE price detection to prevent contact details
+    # being hidden inside a price-related message.
+    if sender_role == 'admin':
+        if PHONE_RE.search(body):
+            return ACTION_BLOCK, 'Admin accounts cannot share contact details.'
+        if SPOKEN_PHONE_RE.search(body):
+            return ACTION_BLOCK, 'Admin accounts cannot share contact details.'
+        if EMAIL_RE.search(body):
+            return ACTION_BLOCK, 'Admin accounts cannot share contact details.'
+        if SOCIAL_RE.search(body):
+            return ACTION_BLOCK, 'Admin accounts cannot share contact details.'
+        if CONTACT_RE.search(body):
+            return ACTION_BLOCK, 'Admin accounts cannot share contact details.'
 
     # ── Price/payment discussion — auto-redirect to admin-only, no approval ──
     if is_price_related(body):
