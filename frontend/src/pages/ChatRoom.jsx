@@ -36,6 +36,9 @@ export default function ChatRoom() {
   const [rooms, setRooms]                     = useState([])
   const [activeRoom, setActiveRoom]           = useState(null)
   const [input, setInput]                     = useState('')
+  const [aiLoading, setAiLoading]             = useState(false)
+  const [aiSuggestion, setAiSuggestion]       = useState('')
+  const [aiError, setAiError]                 = useState('')
   const [replyingTo, setReplyingTo]           = useState(null)
   const [showSidebar, setShowSidebar]         = useState(typeof window !== 'undefined' && window.innerWidth >= 768)
   const [rightTab, setRightTab]               = useState('members')
@@ -228,7 +231,37 @@ export default function ChatRoom() {
   const sendMessage = () => {
     if (!input.trim() || !connected) return
     wsRef.current.send(input.trim(), (isAdmin || isProvider) ? messageTarget : 'everyone', replyingTo?.id || null)
-    setInput(''); setReplyingTo(null)
+    setInput(''); setReplyingTo(null); setAiSuggestion(''); setAiError('')
+  }
+
+  const improveMessage = async () => {
+    if (!input.trim() || aiLoading || !(isAdmin || isProvider)) return
+
+    setAiLoading(true)
+    setAiError('')
+    setAiSuggestion('')
+
+    try {
+      const response = await api.post('/chat/ai/improve-message/', {
+        draft: input.trim(),
+      })
+
+      const suggestion = response.data?.suggested_text
+
+      if (!suggestion) {
+        setAiError('AI did not return a suggestion. Your original draft is unchanged.')
+        return
+      }
+
+      setAiSuggestion(suggestion)
+    } catch (err) {
+      setAiError(
+        err.response?.data?.error ||
+        'AI suggestions are temporarily unavailable. You can still send your original message.'
+      )
+    } finally {
+      setAiLoading(false)
+    }
   }
 
   const formatFileSize = n => { if (n < 1024) return `${n} B`; if (n < 1024**2) return `${Math.floor(n/1024)} KB`; return `${(n/1024**2).toFixed(1)} MB` }
@@ -604,6 +637,50 @@ export default function ChatRoom() {
 
           {/* Input */}
           <div className="tjc-input-area" style={S.inputArea}>
+            {(isAdmin || isProvider) && aiSuggestion && (
+              <div style={{
+                padding: 12,
+                marginBottom: 10,
+                border: `1px solid ${C.goldBorder}`,
+                borderRadius: 10,
+                background: C.amberLight
+              }}>
+                <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 7, color: C.text }}>
+                  ✨ AI suggestion — review and edit before using
+                </div>
+                <textarea
+                  value={aiSuggestion}
+                  onChange={e => setAiSuggestion(e.target.value)}
+                  rows={3}
+                  style={{ ...S.textarea, width: '100%', boxSizing: 'border-box', background: '#fff', padding: 9 }}
+                />
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => setAiSuggestion('')}
+                    style={S.targetBtn}
+                  >
+                    Discard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInput(aiSuggestion)
+                      setAiSuggestion('')
+                      setAiError('')
+                    }}
+                    style={S.inviteBtn}
+                  >
+                    Use suggestion
+                  </button>
+                </div>
+              </div>
+            )}
+            {(isAdmin || isProvider) && aiError && (
+              <div style={{ color: C.red, fontSize: 12, marginBottom: 8 }}>
+                {aiError}
+              </div>
+            )}
             {isRecording ? (
               <div style={S.recordingBox}>
                 <span style={S.recordingDot} />
@@ -627,6 +704,17 @@ export default function ChatRoom() {
                 {user?.role === 'client' && !input.trim() && (
                   <button className="tjc-icon" style={{ ...S.inputIco, opacity: filesEnabled && connected ? 1 : 0.3 }} onClick={() => filesEnabled && connected && startRecording()}>
                     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                  </button>
+                )}
+                {(isAdmin || isProvider) && (
+                  <button
+                    type="button"
+                    className="tjc-target"
+                    style={{ ...S.targetBtn, opacity: (!input.trim() || !connected || aiLoading) ? 0.5 : 1, whiteSpace: 'nowrap' }}
+                    onClick={improveMessage}
+                    disabled={!input.trim() || !connected || aiLoading}
+                  >
+                    {aiLoading ? 'Improving…' : '✨ Improve'}
                   </button>
                 )}
                 <button className="tjc-send" style={{ ...S.sendBtn, ...(!(input.trim() && connected) ? S.sendOff : {}) }} onClick={sendMessage} disabled={!input.trim() || !connected}>
