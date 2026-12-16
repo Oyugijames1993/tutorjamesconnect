@@ -538,3 +538,88 @@ class RoomSettingsView(APIView):
 
         room.save()
         return Response(ChatRoomSerializer(room).data)
+
+
+class ImproveMessageWithAIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from django.conf import settings
+        from openai import OpenAI, OpenAIError
+
+        if request.user.role not in ('admin', 'super_admin', 'provider'):
+            return Response(
+                {'error': 'You are not permitted to use AI message suggestions.'},
+                status=403
+            )
+
+        draft = request.data.get('draft', '')
+
+        if not isinstance(draft, str) or not draft.strip():
+            return Response({'error': 'Message draft is required.'}, status=400)
+
+        draft = draft.strip()
+
+        if len(draft) > 4000:
+            return Response(
+                {'error': 'Message draft cannot exceed 4,000 characters.'},
+                status=400
+            )
+
+        if not settings.OPENAI_API_KEY:
+            return Response(
+                {'error': 'AI service is not configured.'},
+                status=503
+            )
+
+        try:
+            client = OpenAI(api_key=settings.OPENAI_API_KEY)
+
+            response = client.chat.completions.create(
+                model=settings.OPENAI_MODEL,
+                messages=[
+                    {
+                        'role': 'system',
+                        'content': (
+                            'You are a professional communication assistant. '
+                            'Rewrite the supplied draft to make it respectful, '
+                            'clear, calm and professional. Preserve the original '
+                            'meaning, facts, concerns, requests, boundaries and '
+                            'negotiating position. Do not invent commitments or '
+                            'facts. Do not make the sender unnecessarily apologetic '
+                            'or submissive. Do not make them accept unreasonable '
+                            'requests. Keep the message concise. If it is already '
+                            'professional, make only necessary improvements. '
+                            'Return only the improved message.'
+                        )
+                    },
+                    {
+                        'role': 'user',
+                        'content': draft
+                    }
+                ],
+                temperature=0.3,
+                max_tokens=500,
+                timeout=20
+            )
+
+            suggested_text = response.choices[0].message.content.strip()
+
+            if not suggested_text:
+                return Response(
+                    {'error': 'AI did not return a suggestion. Your draft is unchanged.'},
+                    status=502
+                )
+
+            return Response({'suggested_text': suggested_text}, status=200)
+
+        except OpenAIError:
+            return Response(
+                {
+                    'error': (
+                        'AI suggestions are temporarily unavailable. '
+                        'You can still send your original message.'
+                    )
+                },
+                status=503
+            )

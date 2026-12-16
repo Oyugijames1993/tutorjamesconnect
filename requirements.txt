@@ -61,3 +61,5 @@ zope.interface==8.4
 python-dotenv==1.2.4
 
 filetype==1.2.0
+
+openai==3.70.0

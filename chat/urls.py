@@ -16,10 +16,12 @@ from .views import (
     RoomSettingsView,
     InviteClientView,
     RemoveClientView,
+    ImproveMessageWithAIView,
 )
 from .file_sharing_views import UploadFileView, ApproveFileView, RejectFileView
 
 urlpatterns = [
+    path('ai/improve-message/', ImproveMessageWithAIView.as_view(), name='improve-message'),
     path('rooms/',        ChatRoomListView.as_view(),   name='room-list'),
     path('rooms/create/', ChatRoomCreateView.as_view(), name='room-create'),
 
