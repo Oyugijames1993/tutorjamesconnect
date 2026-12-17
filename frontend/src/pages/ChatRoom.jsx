@@ -39,6 +39,7 @@ export default function ChatRoom() {
   const [aiLoading, setAiLoading]             = useState(false)
   const [aiSuggestion, setAiSuggestion]       = useState('')
   const [aiError, setAiError]                 = useState('')
+  const [professionalismWarning, setProfessionalismWarning] = useState(null)
   const [replyingTo, setReplyingTo]           = useState(null)
   const [showSidebar, setShowSidebar]         = useState(typeof window !== 'undefined' && window.innerWidth >= 768)
   const [rightTab, setRightTab]               = useState('members')
@@ -215,6 +216,10 @@ export default function ChatRoom() {
       }
       if (data.type === 'file:rejected') { setMessages(prev => prev.map(m => (m.type === 'file' && m.file_id === data.id) ? { ...m, status: 'rejected' } : m)); setPendingFiles(prev => prev.filter(f => f.id !== data.id)); return }
       if (data.type === 'system') { if (!isAdmin && !isProvider) return; setMessages(prev => [...prev, { type: 'system', message: data.message, id: 'sys_' + Date.now() + '_' + Math.random() }]); return }
+      if (data.type === 'professionalism_warning') {
+        setProfessionalismWarning(data)
+        return
+      }
       if (data.type === 'error') { setError(data.error); setTimeout(() => setError(''), 4000); return }
       if (data.type === 'pending') { setPendingMessages(prev => prev.find(p => p.id === data.id) ? prev : [...prev, data]); if (soundEnabled && isAdmin) playSound('pending', pendingSoundProfile); return }
       if (data.type === 'file:pending') {
@@ -229,9 +234,44 @@ export default function ChatRoom() {
   }, [activeRoom, soundEnabled, isAdmin, isProvider, playSound, messageSoundProfile, pendingSoundProfile, user?.display_name])
 
   const sendMessage = () => {
-    if (!input.trim() || !connected) return
+    if (!input.trim() || !connected || professionalismWarning) return
     wsRef.current.send(input.trim(), (isAdmin || isProvider) ? messageTarget : 'everyone', replyingTo?.id || null)
     setInput(''); setReplyingTo(null); setAiSuggestion(''); setAiError('')
+  }
+
+  const reviseProfessionalismWarning = () => {
+    if (!professionalismWarning) return
+
+    setInput(
+      professionalismWarning.suggested_text ||
+      professionalismWarning.original ||
+      ''
+    )
+
+    setMessageTarget(professionalismWarning.target || messageTarget)
+
+    if (professionalismWarning.reply_to) {
+      setReplyingTo(
+        messages.find(
+          message => String(message.id) === String(professionalismWarning.reply_to)
+        ) || null
+      )
+    } else {
+      setReplyingTo(null)
+    }
+
+    setProfessionalismWarning(null)
+  }
+
+  const sendOriginalAnyway = () => {
+    if (!professionalismWarning || !connected) return
+    wsRef.current.send(
+      professionalismWarning.original,
+      professionalismWarning.target || 'everyone',
+      professionalismWarning.reply_to || null,
+      professionalismWarning.confirmation_token
+    )
+    setProfessionalismWarning(null)
   }
 
   const improveMessage = async () => {
@@ -679,6 +719,31 @@ export default function ChatRoom() {
             {(isAdmin || isProvider) && aiError && (
               <div style={{ color: C.red, fontSize: 12, marginBottom: 8 }}>
                 {aiError}
+              </div>
+            )}
+            {professionalismWarning && (
+              <div style={{ background: C.amberLight, border: `1px solid ${C.amber}`, borderRadius: 10, padding: 12, marginBottom: 10 }}>
+                <div style={{ fontWeight: 700, color: C.text, fontSize: 13, marginBottom: 5 }}>
+                  Please review the tone of this message
+                </div>
+                <div style={{ color: C.textMid, fontSize: 12, marginBottom: 8 }}>
+                  {professionalismWarning.reason || 'This message may sound less professional than intended.'}
+                </div>
+                <div style={{ background: '#fff', borderRadius: 7, padding: 9, fontSize: 12, color: C.text, whiteSpace: 'pre-wrap', marginBottom: 8 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>Suggested wording</div>
+                  {professionalismWarning.suggested_text || 'No suggested wording was provided.'}
+                </div>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                  <button type="button" style={S.targetBtn} onClick={() => setProfessionalismWarning(null)}>
+                    Dismiss
+                  </button>
+                  <button type="button" style={S.targetBtn} onClick={reviseProfessionalismWarning}>
+                    Revise message
+                  </button>
+                  <button type="button" style={S.inviteBtn} onClick={sendOriginalAnyway} disabled={!connected}>
+                    Send original anyway
+                  </button>
+                </div>
               </div>
             )}
             {isRecording ? (

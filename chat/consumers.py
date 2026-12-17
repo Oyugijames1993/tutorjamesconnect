@@ -1,5 +1,7 @@
 import json
 import logging
+import secrets
+import time
 
 logger = logging.getLogger(__name__)
 from collections import defaultdict
@@ -10,6 +12,12 @@ from .models import ChatRoom, Message, SharedFile
 from whatsapp.models import WhatsAppRoomMember, WhatsAppConversation
 from whatsapp.services.messaging import send_whatsapp_text, WhatsAppAPIError
 from .moderation import moderate_message, ACTION_SEND, ACTION_HOLD, ACTION_BLOCK, ACTION_REDIRECT_ADMIN
+from .ai_moderation import (
+    assess_professionalism,
+    PROFESSIONAL,
+    SLIGHTLY_UNPROFESSIONAL,
+    ABUSIVE,
+)
 from accounts.push import send_push_to_users
 
 # ── In-memory presence tracking ───────────────────────────────────────────────
@@ -29,6 +37,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
         self.room_id    = self.scope['url_route']['kwargs']['room_id']
         self.room_group = f'chat_{self.room_id}'
         self.user       = self.scope['user']
+        # One-use, short-lived professionalism confirmations.
+        self.pending_professionalism = {}
 
         if not self.user.is_authenticated:
             await self.close()
@@ -72,6 +82,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         # No join announcement — WebSocket reconnects should be invisible to users
 
     async def disconnect(self, close_code):
+        self.pending_professionalism.clear()
         await self.channel_layer.group_discard(self.room_group, self.channel_name)
 
         counts = ROOM_ONLINE_COUNTS[str(self.room_id)]
@@ -159,6 +170,99 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 url=f'/chat/{room.id}',
             )
             return
+
+        # ── AI professionalism assessment ───────────────────────────────
+        # Deterministic moderation above always takes priority.
+        # Only assess messages that have passed those existing rules.
+        if action == ACTION_SEND and role in ('provider', 'admin', 'super_admin'):
+            confirmation_token = data.get('confirmation_token')
+            confirmed_original = False
+
+            if confirmation_token:
+                # Consume the token immediately: it can never be reused.
+                token_record = self.pending_professionalism.pop(
+                    confirmation_token, None
+                )
+
+                valid_confirmation = (
+                    token_record is not None
+                    and token_record['expires_at'] >= time.monotonic()
+                    and token_record['sender_id'] == self.user.id
+                    and token_record['room_id'] == str(self.room_id)
+                    and token_record['body'] == body
+                    and token_record['target'] == target
+                    and token_record['reply_to'] == reply_to_id
+                )
+
+                if not valid_confirmation:
+                    await self.send(text_data=json.dumps({
+                        'type': 'error',
+                        'error': 'This confirmation has expired or is invalid. Please send your message again.',
+                    }))
+                    return
+
+                confirmed_original = True
+
+            if not confirmed_original:
+                try:
+                    assessment = await sync_to_async(
+                        assess_professionalism,
+                        thread_sensitive=False,
+                    )(body)
+
+                    classification = assessment['classification']
+
+                    if classification == SLIGHTLY_UNPROFESSIONAL:
+                        token = secrets.token_urlsafe(32)
+
+                        # Remove expired tokens to keep this store small.
+                        now = time.monotonic()
+                        self.pending_professionalism = {
+                            key: value
+                            for key, value in self.pending_professionalism.items()
+                            if value['expires_at'] >= now
+                        }
+
+                        self.pending_professionalism[token] = {
+                            'sender_id': self.user.id,
+                            'room_id': str(self.room_id),
+                            'body': body,
+                            'target': target,
+                            'reply_to': reply_to_id,
+                            'expires_at': now + 60,
+                        }
+
+                        await self.send(text_data=json.dumps({
+                            'type': 'professionalism_warning',
+                            'reason': assessment['reason'],
+                            'original': body,
+                            'suggested_text': assessment['suggested_text'],
+                            'target': target,
+                            'reply_to': reply_to_id,
+                            'confirmation_token': token,
+                        }))
+                        return
+
+                    if classification == ABUSIVE:
+                        action = ACTION_HOLD
+                        reason = (
+                            'AI professionalism review: '
+                            + (assessment['reason'] or 'The message appears abusive.')
+                        )
+
+                    elif classification != PROFESSIONAL:
+                        logger.warning(
+                            'Unexpected AI professionalism classification: %r',
+                            classification,
+                        )
+
+                except Exception:
+                    # Fail open if the AI service is unavailable.
+                    # Existing deterministic moderation still applies.
+                    logger.exception(
+                        'AI professionalism assessment failed for room %s.',
+                        self.room_id,
+                    )
 
         if action == ACTION_HOLD:
             msg, reply_preview = await self.save_message(room, body, 'pending', reason, target, reply_to_id)
@@ -552,7 +656,11 @@ class ChatConsumer(AsyncWebsocketConsumer):
         """
         from accounts.models import CustomUser
 
-        recipients = list(CustomUser.objects.filter(role='admin').exclude(id=sender_id))
+        recipients = list(
+            CustomUser.objects.filter(
+                role__in=['admin', 'super_admin']
+            ).exclude(id=sender_id)
+        )
 
         def add_client_side():
             if room.client_id and room.client_id != sender_id:

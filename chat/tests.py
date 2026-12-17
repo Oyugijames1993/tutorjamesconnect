@@ -1,5 +1,6 @@
 from unittest.mock import patch, Mock
 from channels.testing import WebsocketCommunicator
+from channels.db import database_sync_to_async
 from channels.routing import URLRouter
 from chat.routing import websocket_urlpatterns
 
@@ -492,3 +493,268 @@ class WebSocketMessageVisibilityTests(TransactionTestCase):
         self.assertIn(self.client_own_admin_message.id, visible)
         self.assertIn(self.provider_own_admin_message.id, visible)
         self.assertIn(self.other_client_message.id, visible)
+
+
+@override_settings(
+    CHANNEL_LAYERS={
+        "default": {
+            "BACKEND": "channels.layers.InMemoryChannelLayer",
+        }
+    }
+)
+class ProfessionalismModerationTests(TransactionTestCase):
+
+    def setUp(self):
+        from chat.models import ProviderMembership
+
+        self.admin = CustomUser.objects.create_user(
+            username="professionalism_admin",
+            email="professionalism_admin@test.com",
+            password="testpass123",
+            role="admin",
+        )
+
+        self.provider = CustomUser.objects.create_user(
+            username="professionalism_provider",
+            email="professionalism_provider@test.com",
+            password="testpass123",
+            role="provider",
+        )
+
+        self.client_user = CustomUser.objects.create_user(
+            username="professionalism_client",
+            email="professionalism_client@test.com",
+            password="testpass123",
+            role="client",
+        )
+
+        self.room = ChatRoom.objects.create(
+            name="Professionalism Test Room",
+            client=self.client_user,
+            admin=self.admin,
+        )
+
+        ProviderMembership.objects.create(
+            room=self.room,
+            provider=self.provider,
+        )
+
+    async def connect_provider(self):
+        application = URLRouter(websocket_urlpatterns)
+
+        async def authenticated_application(scope, receive, send):
+            scope = dict(scope)
+            scope["user"] = self.provider
+            await application(scope, receive, send)
+
+        communicator = WebsocketCommunicator(
+            authenticated_application,
+            f"/ws/chat/{self.room.pk}/",
+        )
+
+        connected, _ = await communicator.connect()
+        self.assertTrue(connected, "Provider WebSocket connection failed.")
+
+        # Consume the initial presence snapshot.
+        await self.receive_event(communicator, "presence_snapshot")
+
+        return communicator
+
+    async def receive_event(self, communicator, expected_type):
+        while True:
+            event = await communicator.receive_json_from(timeout=5)
+            if event.get("type") == expected_type:
+                return event
+
+    @patch("chat.consumers.assess_professionalism")
+    async def test_professional_message_is_delivered(self, mock_assess):
+        from unittest.mock import AsyncMock
+
+        mock_assess.side_effect = None
+        mock_assess.return_value = {
+            "classification": "professional",
+            "reason": "",
+            "suggested_text": "",
+        }
+
+        communicator = await self.connect_provider()
+
+        try:
+            await communicator.send_json_to({
+                "body": "Please let me know when the work is ready.",
+                "target": "everyone",
+            })
+
+            event = await self.receive_event(communicator, "message")
+
+            self.assertEqual(event["type"], "message")
+            self.assertEqual(
+                event["body"],
+                "Please let me know when the work is ready.",
+            )
+            self.assertEqual(
+                await database_sync_to_async(
+                    lambda: Message.objects.filter(
+                        room=self.room,
+                        body="Please let me know when the work is ready.",
+                        status="sent",
+                    ).count()
+                )(),
+                1,
+            )
+        finally:
+            await communicator.disconnect()
+
+    @patch("chat.consumers.assess_professionalism")
+    async def test_slightly_unprofessional_message_waits_for_confirmation(
+        self, mock_assess
+    ):
+        mock_assess.return_value = {
+            "classification": "slightly_unprofessional",
+            "reason": "The wording sounds dismissive.",
+            "suggested_text": "Please follow the agreed instructions.",
+        }
+
+        communicator = await self.connect_provider()
+        original = "Just do what I told you."
+
+        try:
+            await communicator.send_json_to({
+                "body": original,
+                "target": "everyone",
+            })
+
+            event = await self.receive_event(communicator, "professionalism_warning")
+
+            self.assertEqual(event["type"], "professionalism_warning")
+            self.assertEqual(event["original"], original)
+            self.assertEqual(
+                event["suggested_text"],
+                "Please follow the agreed instructions.",
+            )
+            self.assertTrue(event["confirmation_token"])
+
+            self.assertFalse(
+                await database_sync_to_async(
+                    lambda: Message.objects.filter(
+                        room=self.room, body=original
+                    ).exists()
+                )()
+            )
+        finally:
+            await communicator.disconnect()
+
+    @patch("chat.consumers.assess_professionalism")
+    async def test_confirmation_delivers_original_once(self, mock_assess):
+        mock_assess.return_value = {
+            "classification": "slightly_unprofessional",
+            "reason": "The wording sounds dismissive.",
+            "suggested_text": "Please follow the agreed instructions.",
+        }
+
+        communicator = await self.connect_provider()
+        original = "Just do what I told you."
+
+        try:
+            await communicator.send_json_to({
+                "body": original,
+                "target": "everyone",
+            })
+
+            warning = await self.receive_event(communicator, "professionalism_warning")
+            self.assertEqual(warning["type"], "professionalism_warning")
+
+            await communicator.send_json_to({
+                "body": original,
+                "target": warning["target"],
+                "confirmation_token": warning["confirmation_token"],
+            })
+
+            event = await self.receive_event(communicator, "message")
+
+            self.assertEqual(event["type"], "message")
+            self.assertEqual(event["body"], original)
+
+            self.assertEqual(
+                await database_sync_to_async(
+                    lambda: Message.objects.filter(
+                        room=self.room,
+                        body=original,
+                        status="sent",
+                    ).count()
+                )(),
+                1,
+            )
+
+            # A confirmation token must not be reusable.
+            await communicator.send_json_to({
+                "body": original,
+                "target": warning["target"],
+                "confirmation_token": warning["confirmation_token"],
+            })
+
+            error = await self.receive_event(communicator, "error")
+            self.assertEqual(error["type"], "error")
+
+            self.assertEqual(
+                await database_sync_to_async(
+                    lambda: Message.objects.filter(
+                        room=self.room,
+                        body=original,
+                        status="sent",
+                    ).count()
+                )(),
+                1,
+            )
+        finally:
+            await communicator.disconnect()
+
+    @patch("chat.consumers.send_push_to_users")
+    @patch("chat.consumers.assess_professionalism")
+    async def test_abusive_message_is_held_for_admin_review(
+        self, mock_assess, mock_push
+    ):
+        mock_assess.return_value = {
+            "classification": "abusive",
+            "reason": "The message contains a severe personal insult.",
+            "suggested_text": "",
+        }
+
+        communicator = await self.connect_provider()
+        abusive_text = "You are completely worthless."
+
+        try:
+            await communicator.send_json_to({
+                "body": abusive_text,
+                "target": "everyone",
+            })
+
+            event = await communicator.receive_json_from(timeout=3)
+
+            self.assertEqual(event["type"], "message")
+            self.assertEqual(event["status"], "pending")
+
+            held_status, held_flagged, held_reason = (
+                await database_sync_to_async(
+                    lambda: (
+                        lambda message: (
+                            message.status,
+                            message.flagged,
+                            message.flag_reason,
+                        )
+                    )(
+                        Message.objects.get(
+                            room=self.room,
+                            body=abusive_text,
+                        )
+                    )
+                )()
+            )
+
+            self.assertEqual(held_status, "pending")
+            self.assertTrue(held_flagged)
+            self.assertIn("AI professionalism review", held_reason)
+
+            mock_push.assert_called()
+        finally:
+            await communicator.disconnect()
