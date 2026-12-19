@@ -5,12 +5,12 @@ import logging
 import mimetypes
 import re
 import requests
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 
 from django.conf import settings
 from django.core.files.base import ContentFile
 
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpResponse, JsonResponse, HttpResponseRedirect
 from django.views.decorators.csrf import csrf_exempt
 from django.db import transaction
 from django.utils import timezone
@@ -20,6 +20,7 @@ from .models import (
     WhatsAppConversation,
     WhatsAppMessage,
     WhatsAppRoomMember,
+    WhatsAppReferral,
 )
 
 from chat.models import ChatRoom, SharedFile, next_client_room_name
@@ -521,6 +522,52 @@ def whatsapp_webhook(request):
                             if existing_message:
                                 continue
 
+                            # Process referral attribution from the client's
+                            # first inbound WhatsApp message only.
+                            referral_match = re.search(
+                                r'(?im)^[ \t]*(TutorJames\d+)[ \t]*$',
+                                body or '',
+                            )
+
+                            if referral_match:
+                                referral_code = referral_match.group(1)
+
+                                has_previous_inbound = (
+                                    WhatsAppMessage.objects.filter(
+                                        conversation__client=client,
+                                        direction='inbound',
+                                    ).exists()
+                                )
+
+                                if not has_previous_inbound:
+                                    referrer = (
+                                        WhatsAppClient.objects.filter(
+                                            referral_code__iexact=referral_code,
+                                            is_active=True,
+                                        ).first()
+                                    )
+
+                                    if referrer and referrer.pk != client.pk:
+                                        WhatsAppReferral.objects.get_or_create(
+                                            referred=client,
+                                            defaults={'referrer': referrer},
+                                        )
+
+                                        logger.info(
+                                            "WhatsApp referral recorded: "
+                                            "referrer=%s, referred=%s",
+                                            referrer.client_number,
+                                            client.client_number,
+                                        )
+
+                                    # Remove a recognized referral-code line
+                                    # from the message shown in the chat.
+                                    body = re.sub(
+                                        r'(?im)^[ \t]*TutorJames\d+[ \t]*(?:\r?\n|$)',
+                                        '',
+                                        body,
+                                    ).strip()
+
                             # Find the client's latest open conversation
                             conversation = (
                                 WhatsAppConversation.objects
@@ -648,3 +695,30 @@ def whatsapp_webhook(request):
     return HttpResponse('Method not allowed', status=405)
 
 
+
+
+def referral_redirect(request, referral_code):
+    """Redirect a referral link to WhatsApp with its attribution code."""
+    from django.http import Http404
+
+    client = WhatsAppClient.objects.filter(
+        referral_code__iexact=referral_code,
+        is_active=True,
+    ).first()
+
+    if not client:
+        raise Http404("Referral link not found.")
+
+    business_number = getattr(
+        settings,
+        "WHATSAPP_BUSINESS_NUMBER",
+        "254180499019",
+    )
+
+    message = f"Hello tutor James\n{client.referral_code}"
+    whatsapp_url = (
+        f"https://wa.me/{business_number}?"
+        f"{urlencode({'text': message})}"
+    )
+
+    return HttpResponseRedirect(whatsapp_url)

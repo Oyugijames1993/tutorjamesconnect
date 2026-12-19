@@ -20,6 +20,11 @@ class WhatsAppClient(models.Model):
         max_length=150,
         blank=True
     )
+    referral_code = models.CharField(
+        max_length=30,
+        unique=True,
+        blank=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     is_active = models.BooleanField(default=True)
 
@@ -35,9 +40,17 @@ class WhatsAppClient(models.Model):
                 counter.save()
 
                 self.client_number = f"WA{counter.value:03d}"
+                self.referral_code = (
+                    f"TutorJames{int(self.client_number[2:])}"
+                )
 
                 super().save(*args, **kwargs)
         else:
+            if not self.referral_code:
+                self.referral_code = (
+                    f"TutorJames{int(self.client_number[2:])}"
+                )
+
             super().save(*args, **kwargs)
 
     def __str__(self):
@@ -237,3 +250,41 @@ class AdministratorPermission(models.Model):
     def __str__(self):
         return f"{self.administrator} - {self.permission}"
 
+
+class WhatsAppReferral(models.Model):
+    referrer = models.ForeignKey(
+        WhatsAppClient,
+        on_delete=models.PROTECT,
+        related_name='referrals_made',
+    )
+    referred = models.OneToOneField(
+        WhatsAppClient,
+        on_delete=models.PROTECT,
+        related_name='referral_source',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    discount_given = models.BooleanField(default=False)
+    discount_given_at = models.DateTimeField(null=True, blank=True)
+    discount_given_by = models.ForeignKey(
+        'accounts.CustomUser',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='whatsapp_discounts_given',
+    )
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(referrer=models.F('referred')),
+                name='whatsapp_referral_not_self',
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.referrer.client_number} → "
+            f"{self.referred.client_number}"
+        )

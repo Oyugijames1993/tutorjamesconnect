@@ -4,6 +4,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.views.generic import TemplateView
 from django.http import HttpResponse
+from whatsapp.views import referral_redirect
 import os
 
 def serve_sw(request):
@@ -44,6 +45,7 @@ urlpatterns = [
     path('api/chat/',      include('chat.urls')),
     path('api/dashboard/', include('dashboard.urls')),
     path('webhooks/whatsapp/', include('whatsapp.urls')),
+    path('r/<str:referral_code>', referral_redirect, name='whatsapp_referral_redirect'),
     path('sw.js',          serve_sw),
     path('.well-known/assetlinks.json', serve_assetlinks),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
